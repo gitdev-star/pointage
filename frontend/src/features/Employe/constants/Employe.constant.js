@@ -93,7 +93,7 @@ export const CSV_EXPORT_HEADERS = [
   "Usine","Département","Affectation","Date embauche","CIN",
   "Sexe","CNAPS","Téléphone","Adresse","N RH","Date naissance",
   "Lieu de naissance","Date CIN","Lieu CIN","Nbre enfants", 
-  "Contrat","Statut","Email",
+  "Contrat","Statut","Email","Compte bancaire",
 ];
 
 /** Extrait les valeurs d'un objet employé dans l'ordre des colonnes CSV */
@@ -102,5 +102,6 @@ export const CSV_ROW_EXTRACTOR = (e) => [
   e.factory_name, e.department_name, e.affectation, e.hire_date, e.cin, 
   e.sexe, e.cnaps, e.phone, e.address, e.n_rh, e.birth_date, 
   e.birth_place, e.cin_date, e.cin_place, e.nbre_enfants, 
-  e.contract_type,  e.status, e.email,  
+  e.contract_type,  e.status, e.email,
+  COMPTE_BANCAIRE_LABELS[e.compte_bancaire] || "",
 ]; 
