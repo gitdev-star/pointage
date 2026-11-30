@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 
 import recrutementApi from "../../../api/recrutementApi";
+import ExplicationEcart from "./ExplicationEcart";
 
 
 const TRIMESTRES = [
@@ -204,6 +205,10 @@ export default function DashboardRecrutement() {
                 resultat?.departements ||
                 [],
 
+              explicationEcart:
+                resultat?.explication_ecart ||
+                null,
+
               indicateurs: {
                 total_demandes:
                   resultat
@@ -259,6 +264,7 @@ export default function DashboardRecrutement() {
           setDonnees({
             mois: [],
             departements: [],
+            explicationEcart: null,
             indicateurs: {
               total_demandes: 0,
               total_personnes: 0,
@@ -499,6 +505,17 @@ export default function DashboardRecrutement() {
           color="bg-violet-100 text-violet-700"
         />
       </div>
+
+      {!chargement && (
+        <ExplicationEcart
+          explication={
+            donnees.explicationEcart
+          }
+          totalEcart={
+            indicateurs.totalEcart
+          }
+        />
+      )}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

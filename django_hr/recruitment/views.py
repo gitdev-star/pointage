@@ -119,11 +119,143 @@ from django.db.models import (
     Count,
     F,
     IntegerField,
+    Q,
     Sum,
     Value,
 )
 from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils.timezone import make_aware
+
+
+# Tableau de bord : causes de l'écart (postes demandés non encore recrutés),
+# dans l'ordre d'affichage.
+CAUSES_ECART = [
+    ("PAS_COMMENCE", "Recrutement pas commencé"),
+    ("EN_COURS", "Recrutement en cours"),
+    ("EN_PAUSE", "Recrutement en pause"),
+    ("A_CONFIRMER", "Candidat retenu, embauche pas encore confirmée"),
+    ("CONFIRME_APRES", "Embauche confirmée après le trimestre"),
+    ("CLOTURE", "Recrutement clôturé sans pourvoir tous les postes"),
+]
+
+
+def explication_ecart(demandes, ecart_par_departement, debut, fin):
+    """
+    Explique l'écart du tableau de bord, demande par demande.
+
+    Pour chaque demande du trimestre, les postes pas encore recrutés sur le
+    trimestre sont rangés par cause. Seuls les départements qui ont un écart
+    sont pris en compte. Si un département a reçu d'autres embauches sur le
+    trimestre (demande plus ancienne, ou plus d'embauches que demandé sur une
+    autre demande), elles réduisent son écart : c'est la ligne
+    « compensation ». Ainsi, la somme des causes moins la compensation est
+    égale à l'écart total affiché.
+    """
+    prefixe = "processus__candidats__embauche"
+    demandes = (
+        demandes
+        .filter(departement_id__in=[
+            dep for dep, ecart in ecart_par_departement.items() if ecart > 0
+        ])
+        .select_related("departement__factory", "poste", "processus")
+        .annotate(
+            confirmes_trimestre=Count(
+                f"{prefixe}__id",
+                filter=Q(**{
+                    f"{prefixe}__date_confirmation__gte": debut,
+                    f"{prefixe}__date_confirmation__lt": fin,
+                }),
+                distinct=True,
+            ),
+            confirmes_apres=Count(
+                f"{prefixe}__id",
+                filter=Q(**{f"{prefixe}__date_confirmation__gte": fin}),
+                distinct=True,
+            ),
+            a_confirmer=Count(
+                f"{prefixe}__id",
+                filter=Q(**{f"{prefixe}__date_confirmation__isnull": True}),
+                distinct=True,
+            ),
+        )
+        .order_by("reference")
+    )
+
+    causes = {code: [] for code, _ in CAUSES_ECART}
+    restants_par_departement = {}
+
+    for demande in demandes:
+        restants = max(
+            demande.nombre_cdi + demande.nombre_cdd - demande.confirmes_trimestre,
+            0,
+        )
+        if not restants:
+            continue
+        restants_par_departement[demande.departement_id] = (
+            restants_par_departement.get(demande.departement_id, 0) + restants
+        )
+
+        try:
+            processus = demande.processus
+        except ProcessusRecrutement.DoesNotExist:
+            processus = None
+
+        repartition = []
+        a_confirmer = min(demande.a_confirmer, restants)
+        if a_confirmer:
+            repartition.append(("A_CONFIRMER", a_confirmer))
+            restants -= a_confirmer
+        confirmes_apres = min(demande.confirmes_apres, restants)
+        if confirmes_apres:
+            repartition.append(("CONFIRME_APRES", confirmes_apres))
+            restants -= confirmes_apres
+        if restants:
+            statut = processus.statut if processus else "PAS_COMMENCE"
+            if statut == ProcessusRecrutement.Statut.RELANCE_DESISTEMENT:
+                statut = "EN_COURS"
+            repartition.append((statut, restants))
+
+        departement = demande.departement
+        for code, nombre in repartition:
+            causes[code].append({
+                "demande_id": demande.id,
+                "reference": demande.reference,
+                "departement": (
+                    f"{departement.factory.name} / {departement.name}"
+                    if departement else "Département non renseigné"
+                ),
+                "poste": str(demande.poste) if demande.poste_id else "",
+                "postes_demandes": demande.nombre_cdi + demande.nombre_cdd,
+                "postes": nombre,
+                "etape": (
+                    processus.libelle_etape_actuelle
+                    if processus and code == "EN_COURS" else ""
+                ),
+                "motif_pause": (
+                    processus.motif_pause
+                    if processus and code == "EN_PAUSE" else ""
+                ),
+            })
+
+    compensation = sum(
+        max(restants - ecart_par_departement.get(dep, 0), 0)
+        for dep, restants in restants_par_departement.items()
+    )
+
+    return {
+        "causes": [
+            {
+                "code": code,
+                "libelle": libelle,
+                "postes": sum(item["postes"] for item in causes[code]),
+                "demandes": causes[code],
+            }
+            for code, libelle in CAUSES_ECART
+            if causes[code]
+        ],
+        "compensation": compensation,
+    }
+
 
 def lire_emails_participants(valeur, obligatoire=True):
     """
@@ -620,6 +752,7 @@ class DemandeRecrutementViewSet(
         )
 
         departements = []
+        ecart_par_departement = {}
 
         for departement_id in ids_departements:
             demande_info = demandes_par_departement.get(
@@ -653,6 +786,9 @@ class DemandeRecrutementViewSet(
                         0,
                     ),
                 }
+            )
+            ecart_par_departement[departement_id] = (
+                departements[-1]["ecart"]
             )
 
         departements.sort(
@@ -731,6 +867,13 @@ class DemandeRecrutementViewSet(
                         departements
                     ),
                 },
+                # Pourquoi l'écart : postes restants par cause.
+                "explication_ecart": explication_ecart(
+                    demandes,
+                    ecart_par_departement,
+                    debut,
+                    fin,
+                ),
             }
         )
 
