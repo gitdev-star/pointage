@@ -607,6 +607,16 @@ const recrutementApi = {
     return response.data;
   },
 
+  // Liste des processus : commentaire de blocage (texte vide = effacer)
+  async enregistrerCommentaireBlocage(processusId, commentaire) {
+    const response = await hrClient.post(
+      `recruitment/processus/${processusId}/commentaire-blocage/`,
+      { commentaire_blocage: commentaire }
+    );
+
+    return response.data;
+  },
+
   async changerStatutProcessus(processusId, statut, motifPause = "") {
     const response = await hrClient.post(
       `recruitment/processus/${processusId}/changer-statut/`,

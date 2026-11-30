@@ -14,10 +14,13 @@ import {
   CirclePlay,
   Clock3,
   Loader2,
+  MessageSquarePlus,
   PauseCircle,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Search,
+  X,
 } from "lucide-react";
 
 import recrutementApi from "../../../api/recrutementApi";
@@ -291,6 +294,17 @@ function normaliserProcessus(processus) {
 
     nombreEtapes: NOMBRE_ETAPES,
 
+    commentaireBlocage:
+      processus.commentaire_blocage || "",
+
+    commentaireBlocageDate:
+      processus.commentaire_blocage_date ||
+      null,
+
+    commentaireBlocageParNom:
+      processus.commentaire_blocage_par_nom ||
+      "",
+
     statut:
       processus.statut ||
       (etapesTerminees === 0
@@ -370,6 +384,144 @@ function Progression({
   );
 }
 
+// Dernière colonne : commentaire de blocage. Le clic ne doit pas ouvrir
+// le processus (la ligne entière est cliquable).
+function CelluleCommentaire({ item, onModifier }) {
+  const arreter = (event) => event.stopPropagation();
+
+  return (
+    <div
+      className="flex min-w-[260px] max-w-[340px] items-start gap-2"
+      onClick={arreter}
+      onKeyDown={arreter}
+    >
+      {item.commentaireBlocage ? (
+        <div className="flex-1">
+          <p
+            className="line-clamp-3 whitespace-pre-line text-sm text-slate-800"
+            title={item.commentaireBlocage}
+          >
+            {item.commentaireBlocage}
+          </p>
+
+          <p className="mt-1 text-xs text-slate-400">
+            {[
+              item.commentaireBlocageParNom,
+              item.commentaireBlocageDate
+                ? `le ${formatDate(item.commentaireBlocageDate)}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </p>
+        </div>
+      ) : (
+        <span className="flex-1 text-sm text-slate-400">—</span>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onModifier(item)}
+        title={
+          item.commentaireBlocage
+            ? "Modifier le commentaire"
+            : "Ajouter un commentaire de blocage"
+        }
+        className="shrink-0 rounded-md border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+      >
+        {item.commentaireBlocage ? (
+          <Pencil size={14} />
+        ) : (
+          <MessageSquarePlus size={14} />
+        )}
+      </button>
+    </div>
+  );
+}
+
+function FenetreCommentaire({
+  edition,
+  onChange,
+  onFermer,
+  onEnregistrer,
+  enregistrement,
+  erreur,
+}) {
+  if (!edition) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      onClick={onFermer}
+    >
+      <div
+        className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-slate-900">
+              Commentaire de blocage
+            </h2>
+            <p className="text-sm text-slate-500">
+              {edition.reference} · {edition.poste}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onFermer}
+            aria-label="Fermer"
+            className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <textarea
+          value={edition.texte}
+          onChange={(event) => onChange(event.target.value)}
+          rows={5}
+          maxLength={2000}
+          autoFocus
+          placeholder="Ce qui bloque le recrutement (ex. : pas de candidat retenu, attente de validation du budget...)"
+          className="w-full rounded-lg border border-slate-300 p-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+        />
+
+        <p className="mt-1 text-xs text-slate-400">
+          Laissez vide et enregistrez pour effacer le commentaire.
+        </p>
+
+        {erreur && (
+          <p className="mt-2 text-sm text-red-600">{erreur}</p>
+        )}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onFermer}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            Annuler
+          </button>
+
+          <button
+            type="button"
+            onClick={onEnregistrer}
+            disabled={enregistrement}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+          >
+            {enregistrement && (
+              <Loader2 size={15} className="animate-spin" />
+            )}
+            Enregistrer
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Colonnes d'identification figées à gauche sur grand écran, pour
 // savoir de quel recrutement il s'agit jusqu'à la colonne « Statut ».
 const FIGEE = "lg:sticky lg:z-10";
@@ -400,6 +552,53 @@ export default function ProcessusRecrutement() {
     useState(true);
 
   const [erreur, setErreur] = useState("");
+
+  // Commentaire de blocage en cours de modification
+  const [edition, setEdition] = useState(null);
+  const [enregistrementCommentaire, setEnregistrementCommentaire] =
+    useState(false);
+  const [erreurCommentaire, setErreurCommentaire] = useState("");
+
+  const ouvrirCommentaire = (item) => {
+    setErreurCommentaire("");
+    setEdition({
+      id: item.id,
+      reference: item.reference,
+      poste: item.poste,
+      texte: item.commentaireBlocage,
+    });
+  };
+
+  const enregistrerCommentaire = async () => {
+    setEnregistrementCommentaire(true);
+    setErreurCommentaire("");
+
+    try {
+      const resultat =
+        await recrutementApi.enregistrerCommentaireBlocage(
+          edition.id,
+          edition.texte
+        );
+
+      setProcessus((liste) =>
+        liste.map((item) =>
+          item.id === edition.id
+            ? normaliserProcessus(resultat)
+            : item
+        )
+      );
+      setEdition(null);
+    } catch (error) {
+      const data = error.response?.data;
+      setErreurCommentaire(
+        data?.commentaire_blocage ||
+          data?.detail ||
+          "Impossible d'enregistrer le commentaire."
+      );
+    } finally {
+      setEnregistrementCommentaire(false);
+    }
+  };
 
 const chargerProcessus = useCallback(async (
   texteRecherche = ""
@@ -775,7 +974,7 @@ useEffect(() => {
           ) : (
             <>
               <div className="max-h-[70vh] overflow-auto">
-                <table className="w-full min-w-[2000px] [&_th:nth-child(9)]:hidden [&_td:nth-child(9)]:hidden">
+                <table className="w-full min-w-[2300px] [&_th:nth-child(9)]:hidden [&_td:nth-child(9)]:hidden">
                   {/* En-tête figé en haut pendant le défilement vertical. */}
                   <thead className="sticky top-0 z-20 bg-slate-100 shadow-[0_1px_0_0_#e2e8f0]">
                     <tr className="text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
@@ -841,6 +1040,10 @@ useEffect(() => {
 
                       <th className="px-5 py-4">
                         Statut
+                      </th>
+
+                      <th className="px-5 py-4">
+                        Commentaire de blocage
                       </th>
 
                     </tr>
@@ -995,6 +1198,13 @@ useEffect(() => {
                               }
                             />
                           </td>
+
+                          <td className="px-5 py-4">
+                            <CelluleCommentaire
+                              item={item}
+                              onModifier={ouvrirCommentaire}
+                            />
+                          </td>
                         </tr>
                         );
                       }
@@ -1004,7 +1214,7 @@ useEffect(() => {
                       0 && (
                       <tr>
                         <td
-                          colSpan={16}
+                          colSpan={17}
                           className="px-5 py-12 text-center text-sm text-slate-500"
                         >
                           Aucun processus de
@@ -1070,6 +1280,17 @@ useEffect(() => {
           )}
         </div>
       </div>
+
+      <FenetreCommentaire
+        edition={edition}
+        onChange={(texte) =>
+          setEdition((courant) => ({ ...courant, texte }))
+        }
+        onFermer={() => setEdition(null)}
+        onEnregistrer={enregistrerCommentaire}
+        enregistrement={enregistrementCommentaire}
+        erreur={erreurCommentaire}
+      />
     </div>
   );
 }

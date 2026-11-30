@@ -2859,6 +2859,7 @@ class ProcessusRecrutementSerializer(
     )
 
     cloture_par_nom = serializers.SerializerMethodField()
+    commentaire_blocage_par_nom = serializers.SerializerMethodField()
     demande_detail = (
         DemandeRecrutementSerializer(
             source="demande",
@@ -2953,6 +2954,10 @@ class ProcessusRecrutementSerializer(
             "cloture_par",
             "peut_etre_cloture",
             "cloture_par_nom",
+            "commentaire_blocage",
+            "commentaire_blocage_date",
+            "commentaire_blocage_par",
+            "commentaire_blocage_par_nom",
             "date_creation",
             "date_modification",
         ]
@@ -3115,6 +3120,17 @@ class ProcessusRecrutementSerializer(
         return processus.candidats.filter(
             statut__in=statuts
         ).count()
+
+    def get_commentaire_blocage_par_nom(self, processus):
+        profil = processus.commentaire_blocage_par
+
+        if not profil:
+            return ""
+
+        return (
+            getattr(profil, "nom_complet", "")
+            or getattr(profil, "username", "")
+        )
 
     def get_cloture_par_nom(self, processus):
         profil = processus.cloture_par

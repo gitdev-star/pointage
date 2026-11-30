@@ -549,6 +549,23 @@ class ProcessusRecrutement(models.Model):
         related_name="processus_recrutement_clotures",
     )
 
+    # Liste des processus : ce qui bloque le recrutement (texte libre),
+    # avec la date et l'auteur de la dernière modification.
+    commentaire_blocage = models.TextField(blank=True, default="")
+
+    commentaire_blocage_date = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    commentaire_blocage_par = models.ForeignKey(
+        "accounts.HRProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="processus_recrutement_commentaires_blocage",
+    )
+
     date_creation = models.DateTimeField(
         auto_now_add=True
     )

@@ -1450,6 +1450,7 @@ class ProcessusRecrutementViewSet(
             "demande__poste",
             "offre",
             "cloture_par",
+            "commentaire_blocage_par",
         )
         .prefetch_related(
             "publications",
@@ -2032,6 +2033,42 @@ class ProcessusRecrutementViewSet(
         processus.save(
             update_fields=["statut", "motif_pause", "date_pause", "date_modification"]
         )
+        return Response(self.get_serializer(processus).data)
+
+    @action(detail=True, methods=["post"], url_path="commentaire-blocage")
+    def commentaire_blocage(self, request, pk=None):
+        """
+        Liste des processus : enregistre (ou efface, si le texte est vide)
+        le commentaire qui explique ce qui bloque le recrutement.
+        """
+        processus = self.get_object()
+        texte = str(request.data.get("commentaire_blocage", "")).strip()
+
+        if len(texte) > 2000:
+            return Response(
+                {"commentaire_blocage": "Le commentaire est limité à 2000 caractères."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        processus.commentaire_blocage = texte
+        processus.commentaire_blocage_date = timezone.now() if texte else None
+        processus.commentaire_blocage_par = get_hr_profile(request) if texte else None
+        processus.save(
+            update_fields=[
+                "commentaire_blocage",
+                "commentaire_blocage_date",
+                "commentaire_blocage_par",
+                "date_modification",
+            ]
+        )
+
+        log_action(
+            request,
+            processus,
+            "UPDATE",
+            {"commentaire_blocage": texte},
+        )
+
         return Response(self.get_serializer(processus).data)
 
     @action(detail=True, methods=["get"], url_path="fichier-suivi-excel")
