@@ -9,6 +9,11 @@ from .emails import (
     envoyer_compte_rendu_cadre,
     notifier_services_preparation_cadre,
     envoyer_documents_onboarding_cadre,
+    notifier_processus_recrutement_cree,
+    envoyer_email,
+    envoyer_invitation_entretien,
+    notifier_compte_rendu_a_faire,
+    preparer_annulation_entretien,
 )
 
 from django.core.exceptions import (
@@ -16,7 +21,11 @@ from django.core.exceptions import (
     ImproperlyConfigured
 )
 from django.db import transaction, close_old_connections 
-from django.http import HttpResponse
+import json
+import mimetypes
+import os
+
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -34,6 +43,8 @@ from .services.preparation_embauche import (
     supprimer_taches_si_non_retenu,
 )
 
+from .services.fiche_poste import generer_fiche_poste
+
 from openpyxl import Workbook
 
 from rest_framework import (
@@ -43,7 +54,7 @@ from rest_framework import (
     viewsets,
 )
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from rest_framework.decorators import action
 
@@ -70,14 +81,19 @@ from .models import (
     Embauche,
     CompteRenduEntretienCadre,
     TachePreparationEmbauche,
+    DesistementEmbauche,
     TACHES_PREPARATION_CADRE,
 )
 
 from .permissions import (
     PermissionRecrutement,
+    PermissionCompteRendu,
+    acces_recrutement_complet,
+    PermissionDemandeRecrutement,
     PermissionDirecteurRecrutement,
     PermissionDRHRecrutement,
     PermissionProprietaireDemande,
+    filtrer_perimetre_recrutement,
 )
 
 from .serializers import (
@@ -90,9 +106,385 @@ from .serializers import (
     RetourRHCandidatSerializer,
     DocumentCandidatSerializer,
     EmbaucheSerializer,
+    DesistementEmbaucheSerializer,
     CompteRenduEntretienCadreSerializer,
     TachePreparationEmbaucheSerializer,
+    creer_employe_depuis_embauche,
+    DOCUMENTS_RH_PAR_DEFAUT,
 )
+
+from datetime import datetime
+
+from django.db.models import (
+    Count,
+    F,
+    IntegerField,
+    Q,
+    Sum,
+    Value,
+)
+from django.db.models.functions import Coalesce, ExtractMonth
+from django.utils.timezone import make_aware
+
+
+# Tableau de bord : causes de l'écart (postes demandés non encore recrutés),
+# dans l'ordre d'affichage.
+CAUSES_ECART = [
+    ("PAS_COMMENCE", "Recrutement pas commencé"),
+    ("EN_COURS", "Recrutement en cours"),
+    ("EN_PAUSE", "Recrutement en pause"),
+    ("A_CONFIRMER", "Candidat retenu, embauche pas encore confirmée"),
+    ("CONFIRME_APRES", "Embauche confirmée après le trimestre"),
+    ("CLOTURE", "Recrutement clôturé sans pourvoir tous les postes"),
+]
+
+
+def explication_ecart(demandes, ecart_par_departement, debut, fin):
+    """
+    Explique l'écart du tableau de bord, demande par demande.
+
+    Pour chaque demande du trimestre, les postes pas encore recrutés sur le
+    trimestre sont rangés par cause. Seuls les départements qui ont un écart
+    sont pris en compte. Si un département a reçu d'autres embauches sur le
+    trimestre (demande plus ancienne, ou plus d'embauches que demandé sur une
+    autre demande), elles réduisent son écart : c'est la ligne
+    « compensation ». Ainsi, la somme des causes moins la compensation est
+    égale à l'écart total affiché.
+    """
+    prefixe = "processus__candidats__embauche"
+    demandes = (
+        demandes
+        .filter(departement_id__in=[
+            dep for dep, ecart in ecart_par_departement.items() if ecart > 0
+        ])
+        .select_related("departement__factory", "poste", "processus")
+        .annotate(
+            confirmes_trimestre=Count(
+                f"{prefixe}__id",
+                filter=Q(**{
+                    f"{prefixe}__date_confirmation__gte": debut,
+                    f"{prefixe}__date_confirmation__lt": fin,
+                }),
+                distinct=True,
+            ),
+            confirmes_apres=Count(
+                f"{prefixe}__id",
+                filter=Q(**{f"{prefixe}__date_confirmation__gte": fin}),
+                distinct=True,
+            ),
+            a_confirmer=Count(
+                f"{prefixe}__id",
+                filter=Q(**{f"{prefixe}__date_confirmation__isnull": True}),
+                distinct=True,
+            ),
+        )
+        .order_by("reference")
+    )
+
+    causes = {code: [] for code, _ in CAUSES_ECART}
+    restants_par_departement = {}
+
+    for demande in demandes:
+        restants = max(
+            demande.nombre_cdi + demande.nombre_cdd - demande.confirmes_trimestre,
+            0,
+        )
+        if not restants:
+            continue
+        restants_par_departement[demande.departement_id] = (
+            restants_par_departement.get(demande.departement_id, 0) + restants
+        )
+
+        try:
+            processus = demande.processus
+        except ProcessusRecrutement.DoesNotExist:
+            processus = None
+
+        repartition = []
+        a_confirmer = min(demande.a_confirmer, restants)
+        if a_confirmer:
+            repartition.append(("A_CONFIRMER", a_confirmer))
+            restants -= a_confirmer
+        confirmes_apres = min(demande.confirmes_apres, restants)
+        if confirmes_apres:
+            repartition.append(("CONFIRME_APRES", confirmes_apres))
+            restants -= confirmes_apres
+        if restants:
+            statut = processus.statut if processus else "PAS_COMMENCE"
+            if statut == ProcessusRecrutement.Statut.RELANCE_DESISTEMENT:
+                statut = "EN_COURS"
+            repartition.append((statut, restants))
+
+        departement = demande.departement
+        for code, nombre in repartition:
+            causes[code].append({
+                "demande_id": demande.id,
+                "reference": demande.reference,
+                "departement": (
+                    f"{departement.factory.name} / {departement.name}"
+                    if departement else "Département non renseigné"
+                ),
+                "poste": str(demande.poste) if demande.poste_id else "",
+                "postes_demandes": demande.nombre_cdi + demande.nombre_cdd,
+                "postes": nombre,
+                "etape": (
+                    processus.libelle_etape_actuelle
+                    if processus and code == "EN_COURS" else ""
+                ),
+                "motif_pause": (
+                    processus.motif_pause
+                    if processus and code == "EN_PAUSE" else ""
+                ),
+            })
+
+    compensation = sum(
+        max(restants - ecart_par_departement.get(dep, 0), 0)
+        for dep, restants in restants_par_departement.items()
+    )
+
+    return {
+        "causes": [
+            {
+                "code": code,
+                "libelle": libelle,
+                "postes": sum(item["postes"] for item in causes[code]),
+                "demandes": causes[code],
+            }
+            for code, libelle in CAUSES_ECART
+            if causes[code]
+        ],
+        "compensation": compensation,
+    }
+
+
+def lire_emails_participants(valeur, obligatoire=True):
+    """
+    Emails des participants à l'entretien cadre : liste, ou texte
+    séparé par des virgules, points-virgules ou retours à la ligne.
+    Au moins une adresse, toutes valides ; doublons retirés.
+    """
+    from django.core.validators import validate_email
+
+    if isinstance(valeur, str):
+        valeur = valeur.replace(";", ",").replace("\n", ",").split(",")
+
+    emails = []
+
+    for email in valeur or []:
+        email = str(email).strip().lower()
+
+        if email and email not in emails:
+            emails.append(email)
+
+    if obligatoire and not emails:
+        raise drf_serializers.ValidationError({
+            "emails_participants": (
+                "Indiquez l'email d'au moins un participant : "
+                "il recevra la demande de compte rendu."
+            )
+        })
+
+    invalides = []
+
+    for email in emails:
+        try:
+            validate_email(email)
+        except DjangoValidationError:
+            invalides.append(email)
+
+    if invalides:
+        raise drf_serializers.ValidationError({
+            "emails_participants": (
+                "Adresse(s) invalide(s) : " + ", ".join(invalides)
+            )
+        })
+
+    return emails
+
+
+def email_profil(profil):
+    """Adresse d'un profil RH (email, ou username s'il en est une)."""
+    if not profil:
+        return ""
+
+    email = (profil.email or "").strip().lower()
+
+    if not email and "@" in (profil.username or ""):
+        email = profil.username.strip().lower()
+
+    return email
+
+
+def noms_profils(profils):
+    """
+    Nom affiché de chaque profil RH ({id: nom}), retrouvé dans la
+    fiche employé par l'email, sinon le username.
+    """
+    from employees.models import Employee
+
+    employes = {}
+
+    for email, prenom, nom in (
+        Employee.objects
+        .exclude(email__isnull=True)
+        .exclude(email="")
+        .values_list("email", "first_name", "last_name")
+    ):
+        employes[email.strip().lower()] = " ".join(
+            partie for partie in [prenom, nom] if partie
+        )
+
+    noms = {}
+
+    for profil in profils:
+        email = email_profil(profil)
+        nom = employes.get(email, "")
+
+        if not nom and profil.username and "@" not in profil.username:
+            debut = f"{profil.username.strip().lower()}@"
+            trouves = [
+                valeur for cle, valeur in employes.items()
+                if cle.startswith(debut)
+            ]
+            if len(trouves) == 1:
+                nom = trouves[0]
+
+        noms[profil.pk] = nom or profil.username
+
+    return noms
+
+
+def lire_redacteurs_compte_rendu(valeur, obligatoire=True):
+    """
+    Rédacteurs du compte rendu choisis à la planification :
+    liste d'identifiants de profils RH actifs, chacun avec un email.
+    """
+    from accounts.models import HRProfile
+
+    # Envoi multipart (avec le CV) : la liste arrive en JSON.
+    if isinstance(valeur, str):
+        try:
+            valeur = json.loads(valeur or "[]")
+        except ValueError:
+            raise drf_serializers.ValidationError({
+                "redacteurs": "Rédacteur invalide."
+            })
+
+    if not isinstance(valeur, (list, tuple)):
+        valeur = [valeur] if valeur else []
+
+    identifiants = []
+
+    for identifiant in valeur or []:
+        try:
+            identifiant = int(identifiant)
+        except (TypeError, ValueError):
+            raise drf_serializers.ValidationError({
+                "redacteurs": "Rédacteur invalide."
+            })
+
+        if identifiant not in identifiants:
+            identifiants.append(identifiant)
+
+    if obligatoire and not identifiants:
+        raise drf_serializers.ValidationError({
+            "redacteurs": (
+                "Choisissez au moins un rédacteur : il recevra "
+                "la demande de compte rendu."
+            )
+        })
+
+    profils = list(
+        HRProfile.objects.filter(pk__in=identifiants, is_active=True)
+    )
+
+    if len(profils) != len(identifiants):
+        raise drf_serializers.ValidationError({
+            "redacteurs": "Un rédacteur choisi n'existe pas ou est inactif."
+        })
+
+    sans_email = [p.username for p in profils if not email_profil(p)]
+
+    if sans_email:
+        raise drf_serializers.ValidationError({
+            "redacteurs": (
+                "Pas d'adresse email dans le profil de : "
+                + ", ".join(sans_email)
+            )
+        })
+
+    return profils
+
+
+EXTENSIONS_CV = {".pdf", ".doc", ".docx"}
+TAILLE_MAX_CV = 10 * 1024 * 1024
+
+
+def lire_cv(fichier):
+    """CV joint à la planification : PDF ou Word, 10 Mo au plus."""
+    if not fichier:
+        return None
+
+    extension = os.path.splitext(fichier.name)[1].lower()
+
+    if extension not in EXTENSIONS_CV:
+        raise drf_serializers.ValidationError({
+            "cv": "Le CV doit être un fichier PDF ou Word (.doc, .docx)."
+        })
+
+    if fichier.size > TAILLE_MAX_CV:
+        raise drf_serializers.ValidationError({
+            "cv": "Le CV ne doit pas dépasser 10 Mo."
+        })
+
+    return fichier
+
+
+def candidat_pour_redacteur(candidat):
+    """Informations du candidat utiles au rédacteur du compte rendu."""
+    compte_rendu = getattr(candidat, "compte_rendu_cadre", None)
+    demande = candidat.processus.demande
+
+    return {
+        "id": candidat.pk,
+        "nom": candidat.nom,
+        "prenom": candidat.prenom,
+        "nom_complet": candidat.nom_complet,
+        "email": candidat.email,
+        "telephone": candidat.telephone,
+        "poste_nom": demande.poste.name if demande.poste else "",
+        "reference_processus": demande.reference,
+        "date_entretien_prevue": candidat.date_entretien_prevue,
+        "date_entretien_realisee": candidat.date_entretien_realisee,
+        "statut": candidat.statut,
+        "statut_libelle": candidat.get_statut_display(),
+        "compte_rendu_id": compte_rendu.pk if compte_rendu else None,
+        "compte_rendu_statut": (
+            compte_rendu.statut if compte_rendu else None
+        ),
+        "a_rediger": entretien_a_rediger(candidat),
+        "cv_nom": (
+            (candidat.cv_nom_original or "CV") if candidat.cv else None
+        ),
+    }
+
+
+def entretien_a_rediger(candidat):
+    """
+    Compte rendu à rédiger : entretien réalisé (ou date prévue
+    passée) et compte rendu pas encore envoyé.
+    """
+    if candidat.statut in [
+        Candidat.Statut.ENTRETIEN_REALISE,
+        Candidat.Statut.COMPTE_RENDU_BROUILLON,
+    ]:
+        return True
+
+    return bool(
+        candidat.statut == Candidat.Statut.ENTRETIEN_PLANIFIE
+        and candidat.date_entretien_prevue
+        and candidat.date_entretien_prevue <= timezone.now()
+    )
 
 
 class ViewSetRecrutementBase(
@@ -193,6 +585,298 @@ class DemandeRecrutementViewSet(
         "-date_creation",
     ]
 
+    def get_queryset(self):
+        # Un manager ne voit que les demandes de son périmètre.
+        return filtrer_perimetre_recrutement(
+            self.request,
+            super().get_queryset(),
+        )
+
+    @action(
+    detail=False,
+    methods=["get"],
+    url_path="tableau-de-bord",
+)
+    def tableau_de_bord(self, request):
+        try:
+            annee = int(
+                request.query_params.get(
+                    "annee",
+                    timezone.localdate().year,
+                )
+            )
+
+            trimestre = int(
+                request.query_params.get(
+                    "trimestre",
+                    ((timezone.localdate().month - 1) // 3) + 1,
+                )
+            )
+        except (TypeError, ValueError):
+            return Response(
+                {
+                    "detail": (
+                        "L’année et le trimestre doivent "
+                        "être des nombres entiers."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if trimestre not in [1, 2, 3, 4]:
+            return Response(
+                {
+                    "detail": (
+                        "Le trimestre doit être compris "
+                        "entre 1 et 4."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        mois_debut = ((trimestre - 1) * 3) + 1
+
+        debut = make_aware(
+            datetime(
+                annee,
+                mois_debut,
+                1,
+            )
+        )
+
+        if trimestre == 4:
+            fin = make_aware(
+                datetime(
+                    annee + 1,
+                    1,
+                    1,
+                )
+            )
+        else:
+            fin = make_aware(
+                datetime(
+                    annee,
+                    mois_debut + 3,
+                    1,
+                )
+            )
+
+        # Seules les demandes approuvées par le DRH
+        # sont comptées.
+        statuts_valides = [
+            DemandeRecrutement.Statut.VALIDEE,
+            DemandeRecrutement.Statut.TERMINEE,
+        ]
+
+        demandes = (
+            DemandeRecrutement.objects
+            .filter(
+                date_creation__gte=debut,
+                date_creation__lt=fin,
+                statut__in=statuts_valides,
+            )
+        )
+
+        embauches = (
+            Embauche.objects
+            .filter(
+                date_confirmation__gte=debut,
+                date_confirmation__lt=fin,
+                date_confirmation__isnull=False,
+            )
+        )
+
+        demandes_par_departement = {
+            item["departement_id"]: {
+                "departement": (
+                    f"{item['departement__factory__name']}"
+                    f" / {item['departement__name']}"
+                ),
+                "demandes": item["demandes"] or 0,
+            }
+            for item in (
+                demandes
+                .values(
+                    "departement_id",
+                    "departement__name",
+                    "departement__factory__name",
+                )
+                .annotate(
+                    demandes=Coalesce(
+                        Sum(
+                            F("nombre_cdi")
+                            + F("nombre_cdd")
+                        ),
+                        Value(0),
+                        output_field=IntegerField(),
+                    )
+                )
+                .order_by("departement__name")
+            )
+        }
+
+        prefixe = "candidat__processus__demande__departement"
+
+        recrutes_par_departement = {}
+        noms_departements_recrutes = {}
+
+        for item in (
+            embauches
+            .values(
+                f"{prefixe}_id",
+                f"{prefixe}__name",
+                f"{prefixe}__factory__name",
+            )
+            .annotate(
+                recrutes=Count("id")
+            )
+        ):
+            departement_id = item[f"{prefixe}_id"]
+
+            recrutes_par_departement[
+                departement_id
+            ] = item["recrutes"]
+
+            if item[f"{prefixe}__name"]:
+                noms_departements_recrutes[
+                    departement_id
+                ] = (
+                    f"{item[f'{prefixe}__factory__name']}"
+                    f" / {item[f'{prefixe}__name']}"
+                )
+
+        ids_departements = set(
+            demandes_par_departement
+        ) | set(
+            recrutes_par_departement
+        )
+
+        departements = []
+        ecart_par_departement = {}
+
+        for departement_id in ids_departements:
+            demande_info = demandes_par_departement.get(
+                departement_id,
+                {},
+            )
+
+            nombre_demande = demande_info.get(
+                "demandes",
+                0,
+            )
+
+            nombre_recrute = recrutes_par_departement.get(
+                departement_id,
+                0,
+            )
+
+            departements.append(
+                {
+                    "departement": demande_info.get(
+                        "departement",
+                        noms_departements_recrutes.get(
+                            departement_id,
+                            "Département non renseigné",
+                        ),
+                    ),
+                    "demandes": nombre_demande,
+                    "recrutes": nombre_recrute,
+                    "ecart": max(
+                        nombre_demande - nombre_recrute,
+                        0,
+                    ),
+                }
+            )
+            ecart_par_departement[departement_id] = (
+                departements[-1]["ecart"]
+            )
+
+        departements.sort(
+            key=lambda item: item["departement"]
+        )
+
+        recrutes_par_mois = {
+            item["mois"]: item["recrutes"]
+            for item in (
+                embauches
+                .annotate(
+                    mois=ExtractMonth(
+                        "date_confirmation"
+                    )
+                )
+                .values("mois")
+                .annotate(
+                    recrutes=Count("id")
+                )
+                .order_by("mois")
+            )
+        }
+
+        noms_mois = {
+            1: "Janvier",
+            2: "Février",
+            3: "Mars",
+            4: "Avril",
+            5: "Mai",
+            6: "Juin",
+            7: "Juillet",
+            8: "Août",
+            9: "Septembre",
+            10: "Octobre",
+            11: "Novembre",
+            12: "Décembre",
+        }
+
+        mois = [
+            {
+                "mois": noms_mois[numero],
+                "recrutes": recrutes_par_mois.get(
+                    numero,
+                    0,
+                ),
+            }
+            for numero in range(
+                mois_debut,
+                mois_debut + 3,
+            )
+        ]
+
+        return Response(
+            {
+                "annee": annee,
+                "trimestre": trimestre,
+                "mois": mois,
+                "departements": departements,
+                "indicateurs": {
+                    # Besoins exprimés : nombre de demandes.
+                    "total_demandes": demandes.count(),
+                    # Personnes à recruter : total CDI + CDD.
+                    "total_personnes": sum(
+                        item["demandes"]
+                        for item in departements
+                    ),
+                    "total_recrutes": sum(
+                        item["recrutes"]
+                        for item in departements
+                    ),
+                    "total_ecart": sum(
+                        item["ecart"]
+                        for item in departements
+                    ),
+                    "total_departements": len(
+                        departements
+                    ),
+                },
+                # Pourquoi l'écart : postes restants par cause.
+                "explication_ecart": explication_ecart(
+                    demandes,
+                    ecart_par_departement,
+                    debut,
+                    fin,
+                ),
+            }
+        )
+
     def perform_create(self, serializer):
         demande = serializer.save()
 
@@ -223,18 +907,31 @@ class DemandeRecrutementViewSet(
                 PermissionDRHRecrutement()
             ]
 
+        # Le tableau de bord et l'action liée au
+        # processus restent soumis à la permission
+        # générale du module Recrutement.
+        if self.action in [
+            "tableau_de_bord",
+            "changer_statut_processus_indisponible",
+        ]:
+            return [
+                PermissionRecrutement()
+            ]
+
         if self.action in [
             "update",
             "partial_update",
             "destroy",
         ]:
             return [
-                PermissionRecrutement(),
+                PermissionDemandeRecrutement(),
                 PermissionProprietaireDemande(),
             ]
 
+        # Créer, lister, consulter, mes-demandes :
+        # permission « Demandes de recrutement ».
         return [
-            PermissionRecrutement()
+            PermissionDemandeRecrutement()
         ]
 
     @action(
@@ -304,7 +1001,7 @@ class DemandeRecrutementViewSet(
             return Response(
                 {
                     "detail": (
-                        "Cette demande n’est plus en "
+                        "Cette demande n'est plus en "
                         "attente du directeur."
                     )
                 },
@@ -378,6 +1075,54 @@ class DemandeRecrutementViewSet(
             },
             status=status.HTTP_200_OK,
         )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="changer-statut-processus-indisponible",
+    )
+    def changer_statut_processus_indisponible(self, request, pk=None):
+        processus = self.get_object()
+        nouveau_statut = request.data.get("statut")
+
+        if nouveau_statut == ProcessusRecrutement.Statut.EN_PAUSE:
+            motif = str(request.data.get("motif_pause", "")).strip()
+            if not motif:
+                return Response(
+                    {"motif_pause": "Précisez la raison de la mise en pause."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if processus.statut == ProcessusRecrutement.Statut.CLOTURE:
+                return Response(
+                    {"detail": "Un recrutement clôturé ne peut pas être mis en pause."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            processus.statut = ProcessusRecrutement.Statut.EN_PAUSE
+            processus.motif_pause = motif
+            processus.date_pause = timezone.now()
+        elif nouveau_statut == ProcessusRecrutement.Statut.EN_COURS:
+            if processus.statut != ProcessusRecrutement.Statut.EN_PAUSE:
+                return Response(
+                    {"detail": "Seul un recrutement en pause peut être repris."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            processus.statut = (
+                ProcessusRecrutement.Statut.EN_COURS
+                if processus.etapes_terminees
+                else ProcessusRecrutement.Statut.PAS_COMMENCE
+            )
+            processus.motif_pause = ""
+            processus.date_pause = None
+        else:
+            return Response(
+                {"statut": "Statut demandé non autorisé."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        processus.save(
+            update_fields=["statut", "motif_pause", "date_pause", "date_modification"]
+        )
+        return Response(self.get_serializer(processus).data)
 
     @action(
         detail=True,
@@ -504,8 +1249,8 @@ class DemandeRecrutementViewSet(
             return Response(
                 {
                     "detail": (
-                        "Cette demande n’est pas en "
-                        "attente de l’approbation du DRH."
+                        "Cette demande n'est pas en "
+                        "attente de l'approbation du DRH."
                     )
                 },
                 status=status.HTTP_409_CONFLICT,
@@ -562,6 +1307,19 @@ class DemandeRecrutementViewSet(
             )
         )
 
+        transaction.on_commit(
+            lambda processus_id=processus.pk: (
+                notifier_processus_recrutement_cree(
+                    ProcessusRecrutement.objects
+                    .select_related(
+                        "demande",
+                        "demande__poste",
+                    )
+                    .get(pk=processus_id)
+                )
+            )
+        )
+
         return Response(
             {
                 "message": (
@@ -605,8 +1363,8 @@ class DemandeRecrutementViewSet(
             return Response(
                 {
                     "detail": (
-                        "Cette demande n’est pas en "
-                        "attente de l’approbation du DRH."
+                        "Cette demande n'est pas en "
+                        "attente de l'approbation du DRH."
                     )
                 },
                 status=status.HTTP_409_CONFLICT,
@@ -692,10 +1450,12 @@ class ProcessusRecrutementViewSet(
             "demande__poste",
             "offre",
             "cloture_par",
+            "commentaire_blocage_par",
         )
         .prefetch_related(
             "publications",
             "candidats",
+            "candidats__embauche__desistement",
         )
         .all()
     )
@@ -710,17 +1470,19 @@ class ProcessusRecrutementViewSet(
         filters.OrderingFilter,
     ]
 
-    filterset_fields = [
-        "statut",
-        "etape_actuelle",
-        "offre",
-        "demande__type_recrutement",
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
     ]
 
     search_fields = [
         "demande__reference",
         "demande__poste__name",
         "demande__departement__name",
+        "candidats__nom",
+        "candidats__prenom",
+        "candidats__email",
         "offre__reference",
         "offre__titre",
         "offre__nom_fichier_original",
@@ -736,6 +1498,14 @@ class ProcessusRecrutementViewSet(
         "-date_creation",
     ]
 
+    def get_queryset(self):
+        # Un manager ne voit que les recrutements de son périmètre.
+        return filtrer_perimetre_recrutement(
+            self.request,
+            super().get_queryset(),
+            prefixe="demande__",
+        )
+
     def verifier_etape(
         self,
         processus,
@@ -750,44 +1520,9 @@ class ProcessusRecrutementViewSet(
             .TypeRecrutement.CADRE
         )
 
-        # Étape 1 commune :
-        # création ou sélection de l’offre.
+        # Etape 1 commune : création et publication
+        # de l'offre (facultatives).
         if numero_etape == 1:
-            if not processus.offre_id:
-                return (
-                    "Sélectionnez ou téléversez "
-                    "une offre avant de terminer "
-                    "l’étape 1."
-                )
-
-            if not processus.offre.active:
-                return (
-                    "L’offre sélectionnée "
-                    "n’est plus active."
-                )
-
-            if not processus.offre.fichier:
-                return (
-                    "Le fichier de l’offre "
-                    "est introuvable."
-                )
-
-            return None
-
-        # Étape 2 commune :
-        # publication de l’offre.
-        if numero_etape == 2:
-            if not (
-                processus
-                .publications
-                .exists()
-            ):
-                return (
-                    "Ajoutez au moins une "
-                    "publication avant de "
-                    "terminer l’étape 2."
-                )
-
             return None
 
         if est_cadre:
@@ -806,12 +1541,17 @@ class ProcessusRecrutementViewSet(
         processus,
         numero_etape,
     ):
-        # Étape 3 :
+        # Etape 2 :
         # candidatures, entretiens
         # et comptes rendus.
-        if numero_etape == 3:
+        if numero_etape == 2:
             candidats = (
-                processus.candidats.all()
+                processus.candidats.exclude(
+                    statut__in=[
+                        Candidat.Statut.DESISTE,
+                        Candidat.Statut.EMBAUCHE,
+                    ]
+                )
             )
 
             if not candidats.exists():
@@ -823,7 +1563,6 @@ class ProcessusRecrutementViewSet(
             statuts_finaux = [
                 Candidat.Statut.RETENU,
                 Candidat.Statut.NON_RETENU,
-                Candidat.Statut.EMBAUCHE,
             ]
 
             candidat_non_traite = (
@@ -836,19 +1575,14 @@ class ProcessusRecrutementViewSet(
 
             if candidat_non_traite:
                 return (
-                    "L’entretien et le compte "
-                    "rendu doivent être terminés "
+                    "L'entretien et le compte "
+                    "rendu doivent etre termines "
                     "pour le candidat "
                     f"{candidat_non_traite.nom_complet}."
                 )
 
             compte_rendu_non_envoye = (
                 candidats
-                .exclude(
-                    statut=(
-                        Candidat.Statut.EMBAUCHE
-                    )
-                )
                 .exclude(
                     compte_rendu_cadre__statut=(
                         CompteRenduEntretienCadre
@@ -862,7 +1596,7 @@ class ProcessusRecrutementViewSet(
                 return (
                     "Le compte rendu de "
                     f"{compte_rendu_non_envoye.nom_complet} "
-                    "doit être envoyé au DRH."
+                    "doit etre envoye au DRH."
                 )
 
             candidat_retenu_existe = (
@@ -870,7 +1604,6 @@ class ProcessusRecrutementViewSet(
                 .filter(
                     statut__in=[
                         Candidat.Statut.RETENU,
-                        Candidat.Statut.EMBAUCHE,
                     ]
                 )
                 .exists()
@@ -879,31 +1612,28 @@ class ProcessusRecrutementViewSet(
             if not candidat_retenu_existe:
                 return (
                     "Au moins un candidat cadre "
-                    "doit être retenu."
+                    "doit etre retenu."
                 )
 
             return None
 
-        # Étape 4 :
-        # préparation de l’embauche.
-        # Étape 4 :
-# préparation automatique de l’embauche.
-        if numero_etape == 4:
+        # Etape 3 :
+        # préparation de l'embauche.
+        # Etape 3 :
+# préparation automatique de l'embauche.
+        if numero_etape == 3:
             candidats_retenus = (
                 processus
                 .candidats
                 .filter(
-                    statut__in=[
-                        Candidat.Statut.RETENU,
-                        Candidat.Statut.EMBAUCHE,
-                    ]
+                    statut=Candidat.Statut.RETENU
                 )
             )
 
             if not candidats_retenus.exists():
                 return (
                     "Aucun candidat cadre "
-                    "retenu n’est disponible."
+                    "retenu n'est disponible."
                 )
 
             nombre_taches_attendues = len(
@@ -923,7 +1653,7 @@ class ProcessusRecrutementViewSet(
                 ):
                     return (
                         "Toutes les demandes de "
-                        "préparation n’ont pas été "
+                        "préparation n'ont pas été "
                         "créées pour "
                         f"{candidat.nom_complet}."
                     )
@@ -946,9 +1676,9 @@ class ProcessusRecrutementViewSet(
 
             return None
 
-        # Étape 5 :
+        # Etape 4 :
         # embauche, onboarding et clôture.
-        if numero_etape == 5:
+        if numero_etape == 4:
             nombre_embauches = (
                 processus
                 .candidats
@@ -969,7 +1699,7 @@ class ProcessusRecrutementViewSet(
 
             if not processus.peut_etre_cloture:
                 return (
-                    "La checklist d’embauche et d’onboarding doit être "
+                    "La checklist d'embauche et d'onboarding doit être "
                     "complète pour chaque candidat cadre retenu. "
                     "Le RI et le Code société doivent également avoir "
                     "été envoyés par e-mail lorsque le candidat possède "
@@ -979,7 +1709,7 @@ class ProcessusRecrutementViewSet(
             return None
 
         return (
-            "Cette étape n’existe pas dans "
+            "Cette étape n'existe pas dans "
             "le parcours de recrutement "
             "des cadres."
         )
@@ -989,12 +1719,13 @@ class ProcessusRecrutementViewSet(
         processus,
         numero_etape,
     ):
-        # Étape 3 :
+        # Etape 2 :
         # fiche de transparence.
-        if numero_etape == 3:
-            if not hasattr(
-                processus,
-                "fiche_transparence",
+        if numero_etape == 2:
+            if not (
+                processus
+                .fiches_transparence
+                .exists()
             ):
                 return (
                     "La fiche de transparence "
@@ -1003,9 +1734,9 @@ class ProcessusRecrutementViewSet(
 
             return None
 
-        # Étape 4 :
+        # Etape 3 :
         # suivi des candidatures.
-        if numero_etape == 4:
+        if numero_etape == 3:
             if not (
                 processus
                 .liste_candidats_confirmee
@@ -1032,66 +1763,13 @@ class ProcessusRecrutementViewSet(
                     "avoir une fiche de test."
                 )
 
-            # L’e-mail au Chargé RH du site
-            # sera déclenché automatiquement
-            # au moment de terminer cette étape.
-
+            # La liste des dossiers à fournir est facultative :
+            # elle n'empêche pas de passer à l'étape suivante.
             return None
 
-        # Étape 5 :
-        # Retour RH.
-        if numero_etape == 5:
-            candidats_retenus = (
-                processus
-                .candidats
-                .filter(
-                    statut=(
-                        Candidat.Statut.RECU
-                    )
-                )
-            )
-
-            if not candidats_retenus.exists():
-                return (
-                    "Aucun candidat reçu "
-                    "n’est disponible."
-                )
-
-            retour_absent = (
-                candidats_retenus
-                .filter(
-                    retour_rh__isnull=True
-                )
-                .first()
-            )
-
-            if retour_absent:
-                return (
-                    "Le Retour RH est absent "
-                    "pour "
-                    f"{retour_absent.nom_complet}."
-                )
-
-            retour_incomplet = (
-                candidats_retenus
-                .filter(
-                    retour_rh__liste_remise=False
-                )
-                .first()
-            )
-
-            if retour_incomplet:
-                return (
-                    "Le Retour RH doit être "
-                    "validé pour "
-                    f"{retour_incomplet.nom_complet}."
-                )
-
-            return None
-
-        # Étape 6 :
+        # Etape 4 :
         # embauche et clôture.
-        if numero_etape == 6:
+        if numero_etape == 4:
             nombre_embauches = (
                 processus
                 .candidats
@@ -1113,7 +1791,7 @@ class ProcessusRecrutementViewSet(
             return None
 
         return (
-            "Cette étape n’existe pas dans "
+            "Cette étape n'existe pas dans "
             "le parcours de recrutement "
             "des ouvriers."
         )
@@ -1132,6 +1810,12 @@ class ProcessusRecrutementViewSet(
             self.get_object()
         )
 
+        if processus_initial.statut == ProcessusRecrutement.Statut.EN_PAUSE:
+            return Response(
+                {"detail": "Reprenez le processus avant de terminer une étape."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         try:
             numero_etape = int(
                 request.data.get(
@@ -1144,7 +1828,7 @@ class ProcessusRecrutementViewSet(
                 {
                     "numero_etape": (
                         "Indiquez un numéro "
-                        "d’étape valide."
+                        "d'étape valide."
                     )
                 },
                 status=(
@@ -1196,7 +1880,7 @@ class ProcessusRecrutementViewSet(
                     return Response(
                         {
                             "detail": (
-                                "Le profil RH de l’utilisateur connecté "
+                                "Le profil RH de l'utilisateur connecté "
                                 "est introuvable."
                             )
                         },
@@ -1234,14 +1918,46 @@ class ProcessusRecrutementViewSet(
                 numero_etape
                 == processus.nombre_etapes
             ):
-                processus.date_cloture = timezone.now()
-                processus.cloture_par = profil_cloture
+                nouvelle_date_cloture = (
+                    timezone.now()
+                )
+
+                # Recherche d'une reprise qui n'a
+                # pas encore été clôturée.
+                desistements_en_reprise = (
+                    DesistementEmbauche.objects
+                    .filter(
+                        embauche__candidat__processus=(
+                            processus
+                        ),
+                        relancer_recrutement=True,
+                        date_nouvelle_cloture__isnull=True,
+                    )
+                )
+
+                processus.date_cloture = (
+                    nouvelle_date_cloture
+                )
+
+                processus.cloture_par = (
+                    profil_cloture
+                )
+
                 processus.save(
                     update_fields=[
                         "date_cloture",
                         "cloture_par",
                         "date_modification",
                     ]
+                )
+
+                # Si le processus avait été repris après
+                # un désistement, on conserve la trace
+                # de sa nouvelle clôture.
+                desistements_en_reprise.update(
+                    date_nouvelle_cloture=(
+                        nouvelle_date_cloture
+                    )
                 )
 
         log_action(
@@ -1267,7 +1983,7 @@ class ProcessusRecrutementViewSet(
         return Response(
             {
                 "message": (
-                    f"L’étape {numero_etape} "
+                    f"L'étape {numero_etape} "
                     "a été terminée."
                 ),
                 "processus": serializer.data,
@@ -1275,11 +1991,87 @@ class ProcessusRecrutementViewSet(
             status=status.HTTP_200_OK,
         )
 
-    @action(
-        detail=True,
-        methods=["get"],
-        url_path="fichier-suivi-excel",
-    )
+    @action(detail=True, methods=["post"], url_path="changer-statut")
+    def changer_statut(self, request, pk=None):
+        processus = self.get_object()
+        nouveau_statut = request.data.get("statut")
+
+        if nouveau_statut == ProcessusRecrutement.Statut.EN_PAUSE:
+            motif = str(request.data.get("motif_pause", "")).strip()
+            if not motif:
+                return Response(
+                    {"motif_pause": "Précisez la raison de la mise en pause."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if processus.statut == ProcessusRecrutement.Statut.CLOTURE:
+                return Response(
+                    {"detail": "Un recrutement clôturé ne peut pas être mis en pause."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            processus.statut = ProcessusRecrutement.Statut.EN_PAUSE
+            processus.motif_pause = motif
+            processus.date_pause = timezone.now()
+        elif nouveau_statut == ProcessusRecrutement.Statut.EN_COURS:
+            if processus.statut != ProcessusRecrutement.Statut.EN_PAUSE:
+                return Response(
+                    {"detail": "Seul un recrutement en pause peut être repris."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            processus.statut = (
+                ProcessusRecrutement.Statut.EN_COURS
+                if processus.etapes_terminees
+                else ProcessusRecrutement.Statut.PAS_COMMENCE
+            )
+            processus.motif_pause = ""
+            processus.date_pause = None
+        else:
+            return Response(
+                {"statut": "Statut demandé non autorisé."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        processus.save(
+            update_fields=["statut", "motif_pause", "date_pause", "date_modification"]
+        )
+        return Response(self.get_serializer(processus).data)
+
+    @action(detail=True, methods=["post"], url_path="commentaire-blocage")
+    def commentaire_blocage(self, request, pk=None):
+        """
+        Liste des processus : enregistre (ou efface, si le texte est vide)
+        le commentaire qui explique ce qui bloque le recrutement.
+        """
+        processus = self.get_object()
+        texte = str(request.data.get("commentaire_blocage", "")).strip()
+
+        if len(texte) > 2000:
+            return Response(
+                {"commentaire_blocage": "Le commentaire est limité à 2000 caractères."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        processus.commentaire_blocage = texte
+        processus.commentaire_blocage_date = timezone.now() if texte else None
+        processus.commentaire_blocage_par = get_hr_profile(request) if texte else None
+        processus.save(
+            update_fields=[
+                "commentaire_blocage",
+                "commentaire_blocage_date",
+                "commentaire_blocage_par",
+                "date_modification",
+            ]
+        )
+
+        log_action(
+            request,
+            processus,
+            "UPDATE",
+            {"commentaire_blocage": texte},
+        )
+
+        return Response(self.get_serializer(processus).data)
+
+    @action(detail=True, methods=["get"], url_path="fichier-suivi-excel")
     def fichier_suivi_excel(
         self,
         request,
@@ -1323,9 +2115,9 @@ class ProcessusRecrutementViewSet(
                     candidat.date_candidature.isoformat(),
                     candidat.source,
                     (
-                        candidat.fiche_test.name
-                        if candidat.fiche_test
-                        else ""
+                        "Oui"
+                        if candidat.fiche_test_recue
+                        else "Non"
                     ),
                     candidat.get_statut_display(),
                 ]
@@ -1346,6 +2138,148 @@ class ProcessusRecrutementViewSet(
             f'attachment; filename="{nom_fichier}"'
         )
         return reponse
+
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="generer-liste-dossiers",
+    )
+    @transaction.atomic
+    def generer_liste_dossiers(
+        self,
+        request,
+        pk=None,
+    ):
+        """
+        Étape 3 des ouvriers : génère en une seule fois la
+        liste des dossiers à fournir pour tous les candidats
+        reçus. Remplace l'ancienne étape "Retour RH" : un
+        RetourRHCandidat est créé (ou complété) pour chaque
+        candidat, afin que l'étape Embauche dispose de la
+        liste des pièces à vérifier.
+        """
+        processus = self.get_object()
+
+        if (
+            processus.demande.type_recrutement
+            ==
+            DemandeRecrutement
+            .TypeRecrutement.CADRE
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "La liste des dossiers concerne "
+                        "uniquement les ouvriers."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if (
+            processus.statut
+            == ProcessusRecrutement.Statut.CLOTURE
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "Ce processus de "
+                        "recrutement est terminé."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        candidats_recus = list(
+            processus.candidats.filter(
+                statut=Candidat.Statut.RECU
+            )
+        )
+
+        if not candidats_recus:
+            return Response(
+                {
+                    "detail": (
+                        "Cochez la fiche de test d'au "
+                        "moins un candidat avant de "
+                        "générer la liste."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        profil = get_hr_profile(request)
+
+        responsable_rh = (
+            (
+                getattr(profil, "nom_complet", "")
+                or getattr(profil, "username", "")
+            )
+            if profil
+            else ""
+        ) or "RH"
+
+        for candidat in candidats_recus:
+            retour_rh = (
+                RetourRHCandidat.objects
+                .filter(candidat=candidat)
+                .first()
+            )
+
+            if retour_rh is None:
+                retour_rh = RetourRHCandidat(
+                    candidat=candidat,
+                    responsable_rh=responsable_rh,
+                )
+
+            retour_rh.date_remise_liste = (
+                timezone.localdate()
+            )
+            retour_rh.liste_imprimee = True
+            retour_rh.liste_remise = True
+            retour_rh.save()
+
+            if not retour_rh.documents.exists():
+                DocumentCandidat.objects.bulk_create(
+                    [
+                        DocumentCandidat(
+                            retour_rh=retour_rh,
+                            libelle=libelle,
+                        )
+                        for libelle in (
+                            DOCUMENTS_RH_PAR_DEFAUT
+                        )
+                    ]
+                )
+
+        log_action(
+            request,
+            processus,
+            "UPDATE",
+            {
+                "liste_dossiers_generee": [
+                    candidat.nom_complet
+                    for candidat in candidats_recus
+                ],
+            },
+        )
+
+        return Response(
+            {
+                "message": (
+                    "La liste des dossiers à fournir "
+                    f"a été générée pour "
+                    f"{len(candidats_recus)} candidat(s)."
+                ),
+                "documents": DOCUMENTS_RH_PAR_DEFAUT,
+                "candidats": [
+                    candidat.nom_complet
+                    for candidat in candidats_recus
+                ],
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class OffreRecrutementViewSet(
@@ -1539,6 +2473,7 @@ class CandidatViewSet(
         )
         .prefetch_related(
             "processus__publications",
+            "redacteurs_compte_rendu",
         )
         .all()
     )
@@ -1546,6 +2481,38 @@ class CandidatViewSet(
     serializer_class = (
         CandidatSerializer
     )
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="redacteurs-possibles",
+    )
+    def redacteurs_possibles(self, request):
+        """
+        Profils RH actifs pouvant être choisis comme rédacteurs
+        du compte rendu (ils ont un compte dans l'application).
+        """
+        from accounts.models import HRProfile
+
+        profils = list(
+            HRProfile.objects.filter(is_active=True).order_by("username")
+        )
+        noms = noms_profils(profils)
+
+        resultats = [
+            {
+                "id": profil.pk,
+                "username": profil.username,
+                "email": email_profil(profil),
+                "nom": noms[profil.pk],
+                "fonction": profil.job_title,
+            }
+            for profil in profils
+        ]
+
+        resultats.sort(key=lambda r: (r["nom"] or "").lower())
+
+        return Response(resultats)
 
     filter_backends = [
         DjangoFilterBackend,
@@ -1602,7 +2569,7 @@ class CandidatViewSet(
             processus.statut
             ==
             ProcessusRecrutement
-            .Statut.TERMINE
+            .Statut.CLOTURE
         ):
             raise drf_serializers.ValidationError(
                 {
@@ -1623,19 +2590,22 @@ class CandidatViewSet(
         )
 
         etape_attendue = (
-            3 if est_cadre else 4
+            2 if est_cadre else 3
         )
 
+        # Tant que le recrutement n'est pas clôturé,
+        # on peut revenir à l'étape de suivi des
+        # candidatures pour ajouter des candidats.
         if (
             processus.etape_actuelle
-            != etape_attendue
+            < etape_attendue
         ):
             raise drf_serializers.ValidationError(
                 {
                     "processus": (
                         "Les candidats peuvent "
-                        "être ajoutés uniquement "
-                        f"pendant l’étape "
+                        "être ajoutés à partir "
+                        f"de l'étape "
                         f"{etape_attendue}."
                     )
                 }
@@ -1648,6 +2618,46 @@ class CandidatViewSet(
             candidat,
             "CREATE",
         )
+
+    def perform_destroy(self, instance):
+        embauche = getattr(
+            instance,
+            "embauche",
+            None,
+        )
+
+        if embauche and embauche.confirmee:
+            raise ValidationError({
+                "detail": (
+                    "Un candidat dont l'embauche est "
+                    "confirmee ne peut pas etre supprime. "
+                    "En cas de depart, enregistrez un "
+                    "desistement afin de conserver "
+                    "l'historique."
+                )
+            })
+
+        # Entretien à venir : on retire la réunion des calendriers
+        # Outlook. Le mail est préparé avant la suppression.
+        annulation = None
+
+        if (
+            instance.statut == Candidat.Statut.ENTRETIEN_PLANIFIE
+            and instance.date_entretien_prevue
+            and instance.date_entretien_prevue > timezone.now()
+        ):
+            invites = list(instance.emails_participants_entretien or [])
+            email_auteur = email_profil(get_hr_profile(self.request))
+
+            if email_auteur and email_auteur not in invites:
+                invites.append(email_auteur)
+
+            annulation = preparer_annulation_entretien(instance, invites)
+
+        super().perform_destroy(instance)
+
+        if annulation:
+            envoyer_email(**annulation)
 
     def verifier_candidat_cadre(
         self,
@@ -1672,7 +2682,7 @@ class CandidatViewSet(
             processus.statut
             ==
             ProcessusRecrutement
-            .Statut.TERMINE
+            .Statut.CLOTURE
         ):
             raise drf_serializers.ValidationError(
                 {
@@ -1682,13 +2692,16 @@ class CandidatViewSet(
                 }
             )
 
-        if processus.etape_actuelle != 3:
+        # Tant que le recrutement n'est pas clôturé,
+        # on peut revenir à l'étape 2 pour gérer
+        # les entretiens des candidats cadres.
+        if processus.etape_actuelle < 2:
             raise drf_serializers.ValidationError(
                 {
                     "detail": (
                         "Les entretiens cadres "
-                        "sont disponibles uniquement "
-                        "pendant l’étape 3."
+                        "sont disponibles à partir "
+                        "de l'étape 2."
                     )
                 }
             )
@@ -1722,7 +2735,7 @@ class CandidatViewSet(
             raise drf_serializers.ValidationError(
                 {
                     "detail": (
-                        "L’entretien ne peut "
+                        "L'entretien ne peut "
                         "plus être planifié pour "
                         "ce candidat."
                     )
@@ -1754,15 +2767,58 @@ class CandidatViewSet(
                 }
             )
 
-        if date_entretien <= timezone.now():
-            raise drf_serializers.ValidationError(
-                {
-                    "date_entretien_prevue": (
-                        "La date prévue doit "
-                        "être dans le futur."
-                    )
-                }
+        # Date passée acceptée pour l'instant : permet d'enregistrer
+        # un entretien déjà tenu, en attendant la synchronisation
+        # avec le calendrier Outlook.
+
+        # avec le calendrier Outlook. Les emails ne sont alors pas
+        # obligatoires.
+
+        # Rédacteurs choisis par le responsable recrutement : leurs
+        # emails reçoivent le mail et la relance. L'ancienne saisie
+        # libre des emails reste acceptée.
+        redacteurs = None
+
+        if "redacteurs" in request.data:
+            redacteurs = lire_redacteurs_compte_rendu(
+                request.data.get("redacteurs"),
+                obligatoire=date_entretien > timezone.now(),
             )
+            emails_participants = []
+
+            for profil in redacteurs:
+                email = email_profil(profil)
+                if email not in emails_participants:
+                    emails_participants.append(email)
+        else:
+            emails_participants = lire_emails_participants(
+                request.data.get("emails_participants"),
+                obligatoire=date_entretien > timezone.now(),
+            )
+
+        # CV obligatoire s'il n'y en a pas encore ; sans nouveau
+        # fichier, on garde l'ancien.
+        cv = lire_cv(request.FILES.get("cv"))
+
+        if not cv and not candidat.cv:
+            raise drf_serializers.ValidationError({
+                "cv": "Joignez le CV du candidat (PDF ou Word)."
+            })
+
+        # Pour l'invitation Outlook : déjà envoyée si l'entretien
+        # était planifié, et personnes retirées à prévenir.
+        deja_planifie = (
+            candidat.statut == Candidat.Statut.ENTRETIEN_PLANIFIE
+        )
+        ancienne_date = candidat.date_entretien_prevue
+        reunion_a_venir = bool(
+            deja_planifie
+            and ancienne_date
+            and ancienne_date > timezone.now()
+        )
+        anciens_invites = list(
+            candidat.emails_participants_entretien or []
+        )
 
         candidat.date_entretien_prevue = (
             date_entretien
@@ -1777,14 +2833,39 @@ class CandidatViewSet(
             .ENTRETIEN_PLANIFIE
         )
 
-        candidat.save(
-            update_fields=[
-                "date_entretien_prevue",
-                "date_entretien_realisee",
-                "statut",
-                "date_modification",
-            ]
+        # Nouvelle date : le mail de compte rendu et sa relance
+        # repartent de cette date.
+        candidat.emails_participants_entretien = (
+            emails_participants
         )
+        candidat.date_mail_compte_rendu = None
+        candidat.date_relance_compte_rendu = None
+
+        champs_modifies = [
+            "date_entretien_prevue",
+            "date_entretien_realisee",
+            "statut",
+            "emails_participants_entretien",
+            "date_mail_compte_rendu",
+            "date_relance_compte_rendu",
+            "date_modification",
+        ]
+
+        if cv:
+            # Nouveau CV : l'ancien fichier est supprimé du disque
+            if candidat.cv:
+                candidat.cv.delete(save=False)
+
+            candidat.cv = cv
+            candidat.cv_nom_original = os.path.basename(cv.name)[:255]
+            champs_modifies += ["cv", "cv_nom_original"]
+
+        candidat.save(
+            update_fields=champs_modifies
+        )
+
+        if redacteurs is not None:
+            candidat.redacteurs_compte_rendu.set(redacteurs)
 
         log_action(
             request,
@@ -1793,9 +2874,64 @@ class CandidatViewSet(
             {
                 "date_entretien_prevue": (
                     date_entretien.isoformat()
-                )
+                ),
+                "emails_participants": (
+                    emails_participants
+                ),
+                "redacteurs": (
+                    [profil.username for profil in redacteurs]
+                    if redacteurs is not None
+                    else None
+                ),
+                "cv": candidat.cv_nom_original if cv else None,
             },
         )
+
+        message = "L'entretien a été planifié."
+
+        # Invitation Outlook : rédacteurs + personne qui planifie.
+        planificateur = email_profil(get_hr_profile(request))
+        invites = list(emails_participants)
+
+        if planificateur and planificateur not in invites:
+            invites.append(planificateur)
+
+        if reunion_a_venir:
+            # Réunion déjà dans les calendriers : on l'annule pour
+            # les personnes retirées, ou pour tous si la nouvelle
+            # date est passée (entretien déjà tenu).
+            if date_entretien > timezone.now():
+                a_annuler = [
+                    email for email in anciens_invites
+                    if email not in invites
+                ]
+            else:
+                a_annuler = list(
+                    dict.fromkeys(anciens_invites + invites)
+                )
+
+            annulation = preparer_annulation_entretien(
+                candidat, a_annuler, ancienne_date
+            )
+            if annulation:
+                envoyer_email(**annulation)
+
+        # Invitation seulement pour un entretien à venir.
+        if date_entretien > timezone.now():
+            if envoyer_invitation_entretien(
+                candidat,
+                invites,
+                modification=reunion_a_venir,
+            ):
+                message += (
+                    " Invitation Outlook envoyée à "
+                    f"{len(invites)} personne(s)."
+                )
+            elif invites:
+                message += (
+                    " L'invitation Outlook n'a pas pu "
+                    "être envoyée."
+                )
 
         serializer = self.get_serializer(
             candidat
@@ -1803,10 +2939,128 @@ class CandidatViewSet(
 
         return Response(
             {
-                "message": (
-                    "L’entretien a été "
-                    "planifié."
-                ),
+                "message": message,
+                "candidat": serializer.data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="redacteurs-compte-rendu",
+    )
+    def modifier_redacteurs_compte_rendu(
+        self,
+        request,
+        pk=None,
+    ):
+        """
+        Ajoute ou change les rédacteurs du compte rendu sans
+        reprogrammer l'entretien, tant que le compte rendu
+        n'est pas envoyé au DRH.
+        """
+        candidat = self.get_object()
+
+        self.verifier_candidat_cadre(
+            candidat
+        )
+
+        if candidat.statut not in [
+            Candidat.Statut.ENTRETIEN_PLANIFIE,
+            Candidat.Statut.ENTRETIEN_REALISE,
+            Candidat.Statut.COMPTE_RENDU_BROUILLON,
+        ]:
+            raise drf_serializers.ValidationError({
+                "detail": (
+                    "Les rédacteurs ne peuvent être modifiés "
+                    "qu'après la planification et tant que le "
+                    "compte rendu n'est pas envoyé."
+                )
+            })
+
+        redacteurs = lire_redacteurs_compte_rendu(
+            request.data.get("redacteurs"),
+            obligatoire=True,
+        )
+
+        emails = []
+        for profil in redacteurs:
+            email = email_profil(profil)
+            if email not in emails:
+                emails.append(email)
+
+        anciens = list(candidat.emails_participants_entretien or [])
+        ajoutes = [email for email in emails if email not in anciens]
+        retires = [email for email in anciens if email not in emails]
+
+        candidat.emails_participants_entretien = emails
+        candidat.save(
+            update_fields=[
+                "emails_participants_entretien",
+                "date_modification",
+            ]
+        )
+        candidat.redacteurs_compte_rendu.set(redacteurs)
+
+        log_action(
+            request,
+            candidat,
+            "UPDATE",
+            {
+                "redacteurs_compte_rendu": [
+                    profil.username for profil in redacteurs
+                ],
+                "ajoutes": ajoutes,
+                "retires": retires,
+            },
+        )
+
+        message = "Les rédacteurs du compte rendu ont été enregistrés."
+        entretien_a_venir = bool(
+            candidat.statut == Candidat.Statut.ENTRETIEN_PLANIFIE
+            and candidat.date_entretien_prevue
+            and candidat.date_entretien_prevue > timezone.now()
+        )
+
+        if entretien_a_venir:
+            # Réunion Outlook : invitation aux nouveaux rédacteurs,
+            # annulation pour ceux qui sont retirés.
+            if retires:
+                annulation = preparer_annulation_entretien(
+                    candidat, retires
+                )
+                if annulation:
+                    envoyer_email(**annulation)
+
+            if ajoutes and envoyer_invitation_entretien(
+                candidat, ajoutes
+            ):
+                message += (
+                    " Invitation Outlook envoyée à "
+                    f"{len(ajoutes)} nouveau(x) rédacteur(s)."
+                )
+        elif ajoutes and (
+            candidat.date_mail_compte_rendu
+            or candidat.statut
+            == Candidat.Statut.COMPTE_RENDU_BROUILLON
+        ):
+            # Le mail « compte rendu à faire » est déjà parti (ou ne
+            # partira plus) : les nouveaux rédacteurs le reçoivent
+            # tout de suite, avec le lien direct.
+            if notifier_compte_rendu_a_faire(
+                candidat, destinataires=ajoutes
+            ):
+                message += (
+                    " Le lien du compte rendu a été envoyé à "
+                    f"{len(ajoutes)} nouveau(x) rédacteur(s)."
+                )
+
+        serializer = self.get_serializer(candidat)
+
+        return Response(
+            {
+                "message": message,
                 "candidat": serializer.data,
             },
             status=status.HTTP_200_OK,
@@ -1839,7 +3093,7 @@ class CandidatViewSet(
             raise drf_serializers.ValidationError(
                 {
                     "detail": (
-                        "L’entretien doit d’abord "
+                        "L'entretien doit d'abord "
                         "être planifié."
                     )
                 }
@@ -1960,7 +3214,7 @@ class CandidatViewSet(
         return Response(
             {
                 "message": (
-                    "L’entretien est marqué "
+                    "L'entretien est marqué "
                     "comme réalisé. Le compte "
                     "rendu peut maintenant être "
                     "rédigé."
@@ -2042,6 +3296,42 @@ class CompteRenduEntretienCadreViewSet(
         CompteRenduEntretienCadreSerializer
     )
 
+    # Accès habituel, ou rédacteur choisi à la planification
+    permission_classes = [
+        PermissionCompteRendu,
+    ]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+
+        if acces_recrutement_complet(self.request, self):
+            return queryset
+
+        # Rédacteur : ses candidats uniquement
+        return queryset.filter(
+            candidat__redacteurs_compte_rendu=get_hr_profile(
+                self.request
+            )
+        )
+
+    def verifier_redacteur(self, candidat):
+        """Un rédacteur ne travaille que sur ses candidats."""
+        if acces_recrutement_complet(self.request, self):
+            return
+
+        profil = get_hr_profile(self.request)
+
+        if not (
+            profil
+            and candidat.redacteurs_compte_rendu
+            .filter(pk=profil.pk)
+            .exists()
+        ):
+            raise PermissionDenied(
+                "Vous n’êtes pas rédacteur du compte "
+                "rendu de ce candidat."
+            )
+
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -2098,6 +3388,8 @@ class CompteRenduEntretienCadreViewSet(
             .validated_data["candidat"]
         )
 
+        self.verifier_redacteur(candidat)
+
         if not candidat.est_cadre:
             raise ValidationError(
                 {
@@ -2106,6 +3398,20 @@ class CompteRenduEntretienCadreViewSet(
                         "uniquement un candidat cadre."
                     )
                 }
+            )
+
+        # Entretien passé mais pas encore marqué réalisé : le
+        # rédacteur, prévenu par mail, peut tout de même commencer.
+        if (
+            candidat.statut
+            == Candidat.Statut.ENTRETIEN_PLANIFIE
+            and entretien_a_rediger(candidat)
+        ):
+            candidat.date_entretien_realisee = (
+                candidat.date_entretien_prevue
+            )
+            candidat.statut = (
+                Candidat.Statut.ENTRETIEN_REALISE
             )
 
         if (
@@ -2117,7 +3423,7 @@ class CompteRenduEntretienCadreViewSet(
             raise ValidationError(
                 {
                     "candidat": (
-                        "L’entretien doit être "
+                        "L'entretien doit être "
                         "terminé avant de rédiger "
                         "le compte rendu."
                     )
@@ -2136,6 +3442,7 @@ class CompteRenduEntretienCadreViewSet(
         candidat.save(
             update_fields=[
                 "statut",
+                "date_entretien_realisee",
                 "date_modification",
             ]
         )
@@ -2163,12 +3470,21 @@ class CompteRenduEntretienCadreViewSet(
             raise ValidationError(
                 {
                     "detail": (
-                        "Un compte rendu déjà "
+                        "Un compte rendu déjà  "
                         "envoyé ne peut plus "
                         "être modifié."
                     )
                 }
             )
+
+        # Un rédacteur ne peut pas déplacer le compte rendu
+        # vers un autre candidat.
+        self.verifier_redacteur(
+            serializer.validated_data.get(
+                "candidat",
+                compte_rendu.candidat,
+            )
+        )
 
         instance = serializer.save()
 
@@ -2320,7 +3636,7 @@ class CompteRenduEntretienCadreViewSet(
                 return Response(
                     {
                         "message": (
-                            "Le compte rendu a déjà "
+                            "Le compte rendu a déjà  "
                             "été envoyé au DRH."
                         ),
                         "compte_rendu": (
@@ -2338,7 +3654,7 @@ class CompteRenduEntretienCadreViewSet(
                 raise ValidationError(
                     {
                         "detail": (
-                            "Ce candidat n’est pas "
+                            "Ce candidat n'est pas "
                             "un candidat cadre."
                         )
                     }
@@ -2358,7 +3674,7 @@ class CompteRenduEntretienCadreViewSet(
                         "detail": (
                             "Le compte rendu ne peut "
                             "pas être validé dans "
-                            "l’état actuel du candidat."
+                            "l'état actuel du candidat."
                         )
                     }
                 )
@@ -2428,7 +3744,7 @@ class CompteRenduEntretienCadreViewSet(
             compte_rendu.save()
 
             try:
-                envoyer_compte_rendu_cadre(
+                envoye = envoyer_compte_rendu_cadre(
                     compte_rendu
                 )
 
@@ -2443,9 +3759,25 @@ class CompteRenduEntretienCadreViewSet(
                 raise ValidationError(
                     {
                         "email": (
-                            "Le compte rendu n’a pas "
+                            "Le compte rendu n'a pas "
                             "pu être envoyé au DRH : "
                             f"{str(error)}"
+                        )
+                    }
+                )
+
+            # Mail non parti : l'erreur annule toute la transaction,
+            # le compte rendu reste en brouillon et peut être renvoyé.
+            if not envoye:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            "Le compte rendu n'a pas pu être "
+                            "envoyé au DRH (aucune adresse DRH "
+                            "ou erreur du serveur mail). Rien "
+                            "n'a été enregistré : réessayez "
+                            "plus tard ou prévenez "
+                            "l'administrateur."
                         )
                     }
                 )
@@ -2547,6 +3879,80 @@ class CompteRenduEntretienCadreViewSet(
                 ),
             },
             status=status.HTTP_200_OK,
+        )
+
+
+class MesComptesRendusViewSet(viewsets.ViewSet):
+    """
+    Page « Mes comptes rendus à rédiger » : candidats dont
+    l'utilisateur connecté est rédacteur du compte rendu.
+    Ouverte à tout profil RH actif ; la liste est vide pour
+    les autres.
+    """
+
+    def get_candidats(self):
+        profil = get_hr_profile(self.request)
+
+        if not profil:
+            return Candidat.objects.none()
+
+        return (
+            Candidat.objects
+            .filter(
+                redacteurs_compte_rendu=profil,
+                processus__demande__type_recrutement=(
+                    DemandeRecrutement.TypeRecrutement.CADRE
+                ),
+            )
+            .exclude(statut=Candidat.Statut.AJOUTE)
+            .select_related(
+                "processus__demande__poste",
+                "compte_rendu_cadre",
+            )
+            .order_by("-date_entretien_prevue")
+        )
+
+    def list(self, request):
+        return Response(
+            [
+                candidat_pour_redacteur(candidat)
+                for candidat in self.get_candidats()
+            ]
+        )
+
+    def retrieve(self, request, pk=None):
+        candidat = get_object_or_404(self.get_candidats(), pk=pk)
+
+        return Response(candidat_pour_redacteur(candidat))
+
+    @action(detail=True, methods=["get"], url_path="cv")
+    def cv(self, request, pk=None):
+        """
+        CV du candidat : pour ses rédacteurs, et pour les
+        personnes ayant l'accès Recrutement.
+        """
+        if acces_recrutement_complet(request, self):
+            candidats = Candidat.objects.all()
+        else:
+            candidats = self.get_candidats()
+
+        candidat = get_object_or_404(candidats, pk=pk)
+
+        if not candidat.cv:
+            raise drf_serializers.ValidationError(
+                {"detail": "Aucun CV pour ce candidat."}
+            )
+
+        nom = candidat.cv_nom_original or os.path.basename(candidat.cv.name)
+
+        return FileResponse(
+            candidat.cv.open("rb"),
+            as_attachment=True,
+            filename=nom,
+            content_type=(
+                mimetypes.guess_type(nom)[0]
+                or "application/octet-stream"
+            ),
         )
 
 class TachePreparationEmbaucheViewSet(
@@ -2657,7 +4063,7 @@ class TachePreparationEmbaucheViewSet(
             raise ValidationError(
                 {
                     "detail": (
-                        "Aucune tâche n’est disponible "
+                        "Aucune tâche n'est disponible "
                         "pour ce service."
                     )
                 }
@@ -2667,7 +4073,7 @@ class TachePreparationEmbaucheViewSet(
             "envoye": False,
             "destinataires": [],
             "erreur": (
-                "Aucun résultat d’envoi disponible."
+                "Aucun résultat d'envoi disponible."
             ),
         }
 
@@ -2712,7 +4118,7 @@ class TachePreparationEmbaucheViewSet(
             if envoi_reussi
             else (
                 resultat_service.get("erreur")
-                or "La notification n’a pas pu être envoyée."
+                or "La notification n'a pas pu être envoyée."
             )
         )
 
@@ -2780,8 +4186,8 @@ class DocumentCandidatViewSet(
     # lors de la création du Retour RH.
     http_method_names = [
         "get",
-        "patch",
         "post",
+        "patch",
         "head",
         "options",
     ]
@@ -2833,6 +4239,40 @@ class EmbaucheViewSet(ModelViewSet):
         "-date_creation",
     ]
 
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="fiche-poste",
+    )
+    def fiche_poste(self, request, pk=None):
+        embauche = self.get_object()
+
+        if not embauche.confirmee:
+            raise ValidationError({
+                "detail": (
+                    "La fiche de poste est disponible après "
+                    "la confirmation de l’embauche."
+                )
+            })
+
+        contenu = generer_fiche_poste(embauche)
+        nom_fichier = (
+            f"fiche_de_poste_{embauche.candidat.nom}_"
+            f"{embauche.candidat.prenom}.docx"
+        ).replace(" ", "_")
+
+        reponse = HttpResponse(
+            contenu.getvalue(),
+            content_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            ),
+        )
+        reponse["Content-Disposition"] = (
+            f'attachment; filename="{nom_fichier}"'
+        )
+        return reponse
+
     def perform_destroy(self, instance):
         if instance.date_confirmation:
             raise ValidationError(
@@ -2846,67 +4286,6 @@ class EmbaucheViewSet(ModelViewSet):
 
         instance.delete()
 
-    def verifier_documents(self, embauche):
-        try:
-            retour_rh = (
-                embauche
-                .candidat
-                .retour_rh
-            )
-        except Exception:
-            raise ValidationError(
-                {
-                    "detail": (
-                        "Le Retour RH du candidat "
-                        "est introuvable."
-                    )
-                }
-            )
-
-        if not retour_rh.liste_remise:
-            raise ValidationError(
-                {
-                    "detail": (
-                        "La liste des documents "
-                        "n’a pas été remise au candidat."
-                    )
-                }
-            )
-
-        documents = retour_rh.documents.all()
-
-        if not documents.exists():
-            raise ValidationError(
-                {
-                    "detail": (
-                        "Aucune pièce obligatoire "
-                        "n’est enregistrée pour ce candidat."
-                    )
-                }
-            )
-
-        documents_manquants = list(
-            documents
-            .filter(recu=False)
-            .values_list(
-                "libelle",
-                flat=True,
-            )
-        )
-
-        if documents_manquants:
-            raise ValidationError(
-                {
-                    "documents": (
-                        "Les pièces suivantes ne sont "
-                        "pas encore reçues : "
-                        + ", ".join(
-                            documents_manquants
-                        )
-                    )
-                }
-            )
-
     def verifier_informations_embauche(
         self,
         embauche,
@@ -2915,17 +4294,9 @@ class EmbaucheViewSet(ModelViewSet):
 
         est_cadre = embauche.est_cadre
 
-        if not embauche.verificateur.strip():
-            erreurs["verificateur"] = (
-                "Le nom du vérificateur "
-                "est obligatoire."
-            )
-
-        if not embauche.date_verification:
-            erreurs["date_verification"] = (
-                "La date de vérification "
-                "est obligatoire."
-            )
+        # La date de vérification et le vérificateur ne sont plus
+        # saisis à l'écran : ils sont remplis automatiquement
+        # (date du jour, utilisateur connecté) et restent facultatifs.
 
         if not embauche.date_debut_contrat:
             erreurs["date_debut_contrat"] = (
@@ -2936,7 +4307,7 @@ class EmbaucheViewSet(ModelViewSet):
         if est_cadre:
             if not embauche.dossier_embauche_complet:
                 erreurs["dossier_embauche_complet"] = (
-                    "Le dossier d’embauche doit être complet."
+                    "Le dossier d'embauche doit être complet."
                 )
 
             if not embauche.contrat_travail_signe:
@@ -2956,7 +4327,7 @@ class EmbaucheViewSet(ModelViewSet):
 
             if not embauche.signe_employeur:
                 erreurs["signe_employeur"] = (
-                    "La signature de l’employeur doit être confirmée."
+                    "La signature de l'employeur doit être confirmée."
                 )
 
         if erreurs:
@@ -2966,29 +4337,13 @@ class EmbaucheViewSet(ModelViewSet):
         self,
         embauche,
     ):
-        demande = (
+        processus = (
             embauche
             .candidat
             .processus
-            .demande
         )
 
-        embauches_confirmees = (
-            Embauche.objects
-            .filter(
-                candidat__processus=(
-                    embauche
-                    .candidat
-                    .processus
-                ),
-                type_contrat=(
-                    embauche.type_contrat
-                ),
-                date_confirmation__isnull=False,
-            )
-            .exclude(pk=embauche.pk)
-            .count()
-        )
+        demande = processus.demande
 
         if (
             embauche.type_contrat
@@ -2998,16 +4353,35 @@ class EmbaucheViewSet(ModelViewSet):
         else:
             quota = demande.nombre_cdd
 
-        if embauches_confirmees >= quota:
-            raise ValidationError(
-                {
-                    "type_contrat": (
-                        f"Le quota de {quota} contrat(s) "
-                        f"{embauche.type_contrat} "
-                        "est déjà atteint."
-                    )
-                }
+        # On compte uniquement les personnes
+        # toujours réellement embauchées.
+        embauches_actives = (
+            Embauche.objects
+            .filter(
+                candidat__processus=processus,
+                candidat__statut=(
+                    Candidat.Statut.EMBAUCHE
+                ),
+                type_contrat=(
+                    embauche.type_contrat
+                ),
+                date_confirmation__isnull=False,
+                desistement__isnull=True,
             )
+            .exclude(
+                pk=embauche.pk
+            )
+            .count()
+        )
+
+        if embauches_actives >= quota:
+            raise ValidationError({
+                "type_contrat": (
+                    f"Le quota de {quota} contrat(s) "
+                    f"{embauche.type_contrat} "
+                    "est deja atteint."
+                )
+            })
 
     @action(
         detail=True,
@@ -3036,7 +4410,7 @@ class EmbaucheViewSet(ModelViewSet):
                 == DemandeRecrutement.TypeRecrutement.CADRE
             )
 
-            # Une embauche déjà confirmée n'est pas recréée. Pour un
+            # Une embauche déjà  confirmée n'est pas recréée. Pour un
             # cadre, l'action permet toutefois de retenter un e-mail
             # qui aurait échoué lors de la première confirmation.
             deja_confirmee = bool(embauche.date_confirmation)
@@ -3062,11 +4436,8 @@ class EmbaucheViewSet(ModelViewSet):
                 if embauche.candidat.statut not in statuts_autorises:
                     raise ValidationError({"detail": message_statut})
 
-                # Le Retour RH et les pièces détaillées concernent
-                # uniquement le parcours ouvrier.
-                if not est_cadre:
-                    self.verifier_documents(embauche)
-
+                # La liste des dossiers à fournir est facultative :
+                # elle n'est plus exigée pour confirmer l'embauche.
                 self.verifier_informations_embauche(embauche)
                 self.verifier_quota_contrat(embauche)
 
@@ -3089,8 +4460,11 @@ class EmbaucheViewSet(ModelViewSet):
 
         resultat_email = None
 
+        # Candidat cadre sans e-mail : pas d'envoi, le RI et le Code
+        # société sont remis en main propre et cochés à la main.
         if (
             est_cadre
+            and embauche.envoi_documents_cadre_requis
             and not embauche.documents_cadre_email_envoyes
         ):
             resultat_email = envoyer_documents_onboarding_cadre(
@@ -3105,7 +4479,7 @@ class EmbaucheViewSet(ModelViewSet):
                 return Response(
                     {
                         "detail": (
-                            "L’embauche a été confirmée, mais l’envoi du "
+                            "L'embauche a été confirmée, mais l'envoi du "
                             "RI et du Code société a échoué."
                         ),
                         "email": resultat_email,
@@ -3124,4 +4498,334 @@ class EmbaucheViewSet(ModelViewSet):
                 "email_onboarding": resultat_email,
             },
             status=status.HTTP_200_OK,
+        )
+
+class DesistementEmbaucheViewSet(
+    ViewSetRecrutementBase
+):
+
+    serializer_class = (
+        DesistementEmbaucheSerializer
+    )
+
+    queryset = (
+        DesistementEmbauche.objects
+        .select_related(
+            "embauche",
+            "embauche__candidat",
+            "embauche__candidat__processus",
+            (
+                "embauche__candidat__processus__"
+                "demande"
+            ),
+            (
+                "embauche__candidat__processus__"
+                "demande__poste"
+            ),
+            "enregistre_par",
+        )
+        .order_by(
+            "-date_enregistrement"
+        )
+    )
+
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+
+    filterset_fields = {
+        "embauche": [
+            "exact",
+        ],
+
+        "embauche__candidat": [
+            "exact",
+        ],
+
+        "embauche__candidat__processus": [
+            "exact",
+        ],
+
+        "relancer_recrutement": [
+            "exact",
+        ],
+
+        "date_desistement": [
+            "exact",
+            "gte",
+            "lte",
+        ],
+
+        "date_reprise_recrutement": [
+            "exact",
+            "gte",
+            "lte",
+            "isnull",
+        ],
+    }
+
+    search_fields = [
+        "embauche__candidat__nom",
+        "embauche__candidat__prenom",
+        "embauche__candidat__email",
+        (
+            "embauche__candidat__processus__"
+            "demande__reference"
+        ),
+        (
+            "embauche__candidat__processus__"
+            "demande__poste__name"
+        ),
+        "motif",
+        "commentaire",
+    ]
+
+    ordering_fields = [
+        "date_desistement",
+        "date_reprise_recrutement",
+        "date_enregistrement",
+    ]
+
+    ordering = [
+        "-date_enregistrement",
+    ]
+
+    def create(
+        self,
+        request,
+        *args,
+        **kwargs,
+    ):
+        serializer = self.get_serializer(
+            data=request.data
+        )
+
+        serializer.is_valid(
+            raise_exception=True
+        )
+
+        embauche = (
+            serializer
+            .validated_data[
+                "embauche"
+            ]
+        )
+
+        with transaction.atomic():
+            # Verrouillage afin d'éviter que deux
+            # désistements soient enregistrés
+            # simultanément pour la même embauche.
+            embauche_verrouillee = (
+                Embauche.objects
+                .select_for_update()
+                .select_related(
+                    "candidat",
+                    "candidat__processus",
+                    (
+                        "candidat__processus__"
+                        "demande"
+                    ),
+                )
+                .get(pk=embauche.pk)
+            )
+
+            if not embauche_verrouillee.confirmee:
+                raise ValidationError({
+                    "embauche": (
+                        "Cette embauche n'a pas "
+                        "encore été confirmée."
+                    )
+                })
+
+            if (
+                DesistementEmbauche.objects
+                .filter(
+                    embauche=(
+                        embauche_verrouillee
+                    )
+                )
+                .exists()
+            ):
+                raise ValidationError({
+                    "embauche": (
+                        "Le désistement de cette "
+                        "personne a déjà  été "
+                        "enregistré."
+                    )
+                })
+
+            desistement = serializer.save(
+                embauche=(
+                    embauche_verrouillee
+                )
+            )
+
+            processus = (
+                embauche_verrouillee
+                .candidat
+                .processus
+            )
+
+            # Le candidat reste dans l'historique, mais ne doit plus
+            # être compté parmi les reçus ou les embauchés actifs.
+            Candidat.objects.filter(
+                pk=embauche_verrouillee.candidat_id
+            ).update(
+                statut=Candidat.Statut.DESISTE,
+                date_modification=timezone.now(),
+            )
+
+            embauche_verrouillee.candidat.refresh_from_db()
+
+            if desistement.relancer_recrutement:
+                # Dans les deux parcours, la reprise commence à
+                # l'étape 2 : candidatures et entretiens pour les
+                # cadres, fiche de transparence pour les ouvriers.
+                etape_reprise = 2
+
+                processus.statut = (
+                    ProcessusRecrutement.Statut.RELANCE_DESISTEMENT
+                )
+                processus.etape_actuelle = etape_reprise
+                processus.etapes_terminees = [
+                    numero
+                    for numero in processus.etapes_terminees
+                    if numero < etape_reprise
+                ]
+
+                # La date_cloture existante est volontairement
+                # conservée : elle représente la première clôture.
+                processus.save(
+                    update_fields=[
+                        "statut",
+                        "etape_actuelle",
+                        "etapes_terminees",
+                        "date_modification",
+                    ]
+                )
+
+            log_action(
+                request,
+                desistement,
+                "DESISTEMENT",
+                changes={
+                    "embauche_id": (
+                        embauche_verrouillee.id
+                    ),
+
+                    "candidat_id": (
+                        embauche_verrouillee
+                        .candidat_id
+                    ),
+
+                    "date_desistement": (
+                        str(
+                            desistement
+                            .date_desistement
+                        )
+                    ),
+
+                    "relancer_recrutement": (
+                        desistement
+                        .relancer_recrutement
+                    ),
+
+                    "date_reprise_recrutement": (
+                        str(
+                            desistement
+                            .date_reprise_recrutement
+                        )
+                        if desistement
+                        .date_reprise_recrutement
+                        else None
+                    ),
+                },
+            )
+
+        serializer_reponse = (
+            self.get_serializer(
+                desistement
+            )
+        )
+
+        return Response(
+            {
+                "message": (
+                    "Le désistement a été "
+                    "enregistré."
+                ),
+
+                "desistement": (
+                    serializer_reponse.data
+                ),
+
+                "reprise_recrutement": {
+                    "demandee": (
+                        desistement
+                        .relancer_recrutement
+                    ),
+
+                    "date_prevue": (
+                        desistement
+                        .date_reprise_recrutement
+                    ),
+
+                    "processus_cree": False,
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    def perform_destroy(
+        self,
+        instance,
+    ):
+
+        instance.delete()
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="a-reprendre",
+    )
+    def a_reprendre(
+        self,
+        request,
+    ):
+        desistements = (
+            self.get_queryset()
+            .filter(
+                relancer_recrutement=True,
+                date_reprise_recrutement__lte=(
+                    timezone.localdate()
+                ),
+                date_nouvelle_cloture__isnull=True,
+            )
+        )
+
+        page = self.paginate_queryset(
+            desistements
+        )
+
+        if page is not None:
+            serializer = self.get_serializer(
+                page,
+                many=True,
+            )
+
+            return (
+                self.get_paginated_response(
+                    serializer.data
+                )
+            )
+
+        serializer = self.get_serializer(
+            desistements,
+            many=True,
+        )
+
+        return Response(
+            serializer.data
         )

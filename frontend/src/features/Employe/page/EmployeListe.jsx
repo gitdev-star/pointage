@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from "react";
 import { useNavigate }                              from "react-router-dom";
 import {Typography, Paper, Avatar, Button, Chip, IconButton, Tooltip,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
+  Select, MenuItem,
   CircularProgress, Alert, TablePagination,
   Dialog, DialogTitle, DialogContent, DialogActions,
 } from "@mui/material";
@@ -20,12 +21,14 @@ import { useExportCSV }            from "../hooks/useExportCSV";
 import { EmployeeFilterBar }       from "../components/EmployeFilterBar";
 import { StatusBadge, ContractBadge } from "../components/EmployeComponent";
 import {
-  EMPTY_EMPLOYEE_FORM, DEFAULT_PAGE_SIZE,
+  EMPTY_EMPLOYEE_FORM, DEFAULT_PAGE_SIZE, COMPTE_BANCAIRE,
 } from "../constants/Employe.constant";
 import {
   buildApiParams, validateEmployeeForm,
 } from "../utils/EmployeUtil";
 import EmployeeModal from "../components/EmployeForm";
+import EmployeePhotoEditor from "../components/EmployeePhotoEditor";
+import RecapEmbauchesPeriode from "../components/RecapEmbauchesPeriode";
 
 // ─── Styles d'impression ───────────────────────────────────────────────────────
 
@@ -113,6 +116,45 @@ const PRINT_STYLE = `
   }
 `;
 
+// ─── Colonne « Compte bancaire » ───────────────────────────────────────────────
+// Badge pour tous ; liste déroulante pour ceux qui ont employees_bank_write.
+
+function CompteBancaireCell({ emp, canEdit, onChange }) {
+  const s = COMPTE_BANCAIRE[emp.compte_bancaire];
+  if (!canEdit) {
+    if (!s) return <span className="text-gray-400 text-xs">—</span>;
+    return (
+      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${s.tw.bg} ${s.tw.text}`}>
+        {s.label}
+      </span>
+    );
+  }
+  return (
+    // stopPropagation : un clic dans la liste ne doit pas ouvrir la fiche employé
+    <span onClick={(e) => e.stopPropagation()}>
+      <Select
+        size="small" variant="standard" disableUnderline displayEmpty
+        value={emp.compte_bancaire || ""}
+        onChange={(e) => onChange(emp, e.target.value)}
+        renderValue={(v) => {
+          const c = COMPTE_BANCAIRE[v];
+          return c ? (
+            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${c.tw.bg} ${c.tw.text}`}>
+              {c.label}
+            </span>
+          ) : <span className="text-gray-400 text-xs">—</span>;
+        }}
+        sx={{ fontSize: 12 }}
+      >
+        {Object.entries(COMPTE_BANCAIRE).map(([k, v]) => (
+          <MenuItem key={k} value={k} sx={{ fontSize: 13 }}>{v.label}</MenuItem>
+        ))}
+      </Select>
+    </span>
+  );
+}
+
+
 // ─── Composant principal ───────────────────────────────────────────────────────
 
 export default function EmployeeList() {
@@ -134,6 +176,9 @@ export default function EmployeeList() {
     filters, searchInput, page, setPage,
     setFilter, handleSearch, resetFilters, hasActiveFilter,
   } = useEmployeeFilters();
+
+  // Période d'embauche appliquée ({ du, au } ou null)
+  const [periodeEmbauche, setPeriodeEmbauche] = useState(null);
 
   // ── Export ────────────────────────────────────────────────────────────────────
   const { exporting, exportCSV, exportError } = useExportCSV(filters, "employes");
@@ -167,7 +212,14 @@ const fetchEmployees = useCallback(async () => {
   setLoading(true);
   try {
     const r = await hrClient.get("employees/", { 
-      params: { ...buildApiParams(filters, page, pageSize), ordering: "-employee_id" }  // ✅ tri décroissant
+      params: {
+        ...buildApiParams(filters, page, pageSize),
+        ...(periodeEmbauche
+          ? { embauche_du: periodeEmbauche.du, embauche_au: periodeEmbauche.au }
+          : {}),
+        ...(periodeEmbauche?.exclurePartis ? { exclure_partis: "1" } : {}),
+        ordering: "-employee_id",  // ✅ tri décroissant
+      }
     });
     
     const data = r.data;
@@ -186,9 +238,17 @@ const fetchEmployees = useCallback(async () => {
   } finally { 
     setLoading(false); 
   }
-}, [filters, page, pageSize]);
+}, [filters, page, pageSize, periodeEmbauche]);
 
   useEffect(() => { fetchEmployees(); }, [fetchEmployees]);
+
+  const canSeeClassif = can("classification_read");
+  useEffect(() => {
+    if (!canSeeClassif) { setClassifications([]); return; }
+    hrClient.get("employees/classifications/?page_size=100")
+      .then((r) => setClassifications(r.data.results || r.data || []))
+      .catch(() => {});
+  }, [canSeeClassif]);
 
 useEffect(() => {
   hrClient.get("employees/factories/?page_size=100")
@@ -200,15 +260,6 @@ useEffect(() => {
   hrClient.get("employees/sections/?page_size=500")
     .then((r) => setSections(r.data.results || r.data || []))
     .catch(() => {});
-// Dans EmployeListe.jsx, remplace le fetch classifications par :
-hrClient.get("employees/classifications/?page_size=100")
-  .then((r) => {
-    // // console.log("✅ classifications OK:", r.data);
-    setClassifications(r.data.results || r.data || []);
-  })
-  .catch((err) => {
-    // // console.error("❌ classifications error:", err.response?.status, err.response?.data);
-  });
 hrClient.get("employees/postes/?page_size=500&is_active=true")
     .then((r) => {
       // // console.log("✅ postes OK:", r.data);
@@ -321,7 +372,14 @@ const handleSave = async () => {
       payload.append("device_user_id", formData.device_user_id);
     if (formData.auth_user_id != null && formData.auth_user_id !== "")
       payload.append("auth_user_id", formData.auth_user_id);
-    if (photoFile) payload.append("photo", photoFile);
+    if (modalMode === "add" && formData.compte_bancaire)
+      payload.append("compte_bancaire", formData.compte_bancaire);
+    if (photoFile) {
+      payload.append("photo", photoFile);
+    } else if (modalMode === "edit" && !photoPreview) {
+      // photo removed by the user -> ask the backend to clear it
+      payload.append("photo", "");
+    }
 
     const headers = { "Content-Type": "multipart/form-data" };
 
@@ -346,12 +404,12 @@ const handleSave = async () => {
   const status = err.response?.status;
   const data = err.response?.data;
 
-  console.error("Erreur sauvegarde employ� :", {
+  console.error("Erreur sauvegarde employ� :", {
     status,
     data,
   });
 
-  // V�ritable erreur de validation Django REST Framework
+  // V�ritable erreur de validation Django REST Framework
   if (status === 400 && data && typeof data === "object") {
     const backendErrors = {};
 
@@ -413,6 +471,26 @@ const handleSave = async () => {
   setSaving(false);
 }
 };
+
+  // ─── Compte bancaire (modifié directement dans la liste) ──────────────────────
+
+  const handleCompteBancaire = async (emp, valeur) => {
+    if (!valeur || valeur === emp.compte_bancaire) return;
+    try {
+      await hrClient.patch(`employees/${emp.id}/compte-bancaire/`, { compte_bancaire: valeur });
+      setEmployees((prev) => prev.map((e) => (e.id === emp.id ? { ...e, compte_bancaire: valeur } : e)));
+      setAlert({
+        type: "success",
+        msg: `Compte bancaire de ${emp.last_name} ${emp.first_name || ""} : ${COMPTE_BANCAIRE[valeur].label}.`,
+      });
+    } catch (err) {
+      setAlert({
+        type: "error",
+        msg: err.response?.data?.detail || "Erreur lors de la modification du compte bancaire.",
+      });
+    }
+  };
+
 
   // ─── Delete ───────────────────────────────────────────────────────────────────
 
@@ -521,6 +599,21 @@ function LastActionCell({ action, at, by }) {
           factories={factories}
           departments={departments}
         />
+        <RecapEmbauchesPeriode
+          filters={filters}
+          onPeriodeChange={(periode) => {
+            // Avec une période, la liste montre tous les statuts (les
+            // personnes parties restent visibles) ; sans, retour à « Actif ».
+            if (periode && !periodeEmbauche && filters.status === "ACTIVE") {
+              setFilter("status", "");
+            }
+            if (!periode && periodeEmbauche) {
+              setFilter("status", "ACTIVE");
+            }
+            setPeriodeEmbauche(periode);
+            setPage(0);
+          }}
+        />
       </div>
 
       {/* ══════════════════════════════════════════════════════════════
@@ -544,6 +637,7 @@ function LastActionCell({ action, at, by }) {
             <Table size="small" stickyHeader>
               <TableHead>
                 <TableRow sx={{ backgroundColor: "#f5f5f5" }}>
+                  <TableCell className="no-print"><strong>Photo</strong></TableCell>
                   <TableCell><strong>Matricule</strong></TableCell>
                   <TableCell><strong>Nom</strong></TableCell>
                   <TableCell><strong>Sexe</strong></TableCell>
@@ -551,6 +645,7 @@ function LastActionCell({ action, at, by }) {
                   <TableCell><strong>Usine</strong></TableCell>
                   <TableCell><strong>Contrat</strong></TableCell>
                   <TableCell><strong>Statut</strong></TableCell>
+                  <TableCell><strong>Compte bancaire</strong></TableCell>
                   {(can("employees_write") || can("employees_delete")) && (
                     <TableCell className="no-print"><strong>Actions</strong></TableCell>
                   )}
@@ -573,9 +668,20 @@ function LastActionCell({ action, at, by }) {
                 ) : employees.map((emp, i) => (
                   <TableRow
                     key={emp.id} hover
-                    sx={{ cursor: "pointer", bgcolor: i % 2 === 0 ? "#fff" : "#fafafa" }}
+                    sx={{ cursor: "pointer", bgcolor: i % 2 === 0 ? "#ffffff" : "#d8d8d8" }}
                     onClick={() => navigate(`/hr/employees/${emp.id}`)}
                   >
+                    <TableCell className="no-print">
+                      <EmployeePhotoEditor
+                        employee={emp}
+                        size={64}
+                        fontSize={22}
+                        canEdit={can("employees_write")}
+                        onUpdated={(photo) =>
+                          setEmployees((list) => list.map((x) => (x.id === emp.id ? { ...x, photo } : x)))
+                        }
+                      />
+                    </TableCell>
                     <TableCell sx={{ fontFamily: "monospace", fontSize: 12, color: "#1565c0" }}>{emp.employee_id}</TableCell>
                     <TableCell sx={{ fontWeight: 600, fontSize: 13 }}>{emp.last_name} {emp.first_name}</TableCell>
                     <TableCell sx={{ fontSize: 12 }}>{emp.sexe || "—"}</TableCell>
@@ -583,6 +689,14 @@ function LastActionCell({ action, at, by }) {
                     <TableCell sx={{ fontSize: 12 }}>{emp.factory_name}</TableCell>
                     <TableCell><ContractBadge value={emp.contract_type} /></TableCell>
                     <TableCell><StatusBadge value={emp.status} /></TableCell>
+                    <TableCell>
+                      <CompteBancaireCell
+                        emp={emp}
+                        canEdit={can("employees_bank_write")}
+                        onChange={handleCompteBancaire}
+                      />
+                    </TableCell>
+
                     {(can("employees_write") || can("employees_delete")) && (
                       <TableCell className="no-print">
                         <div className="flex gap-1">
@@ -595,7 +709,7 @@ function LastActionCell({ action, at, by }) {
                               </span>
                             </Tooltip>
                           )}
-                          {can("employees_delete") && (
+                          {/* {can("employees_delete") && (
                             <Tooltip title="Supprimer">
                               <span onClick={(e) => e.stopPropagation()}>
                                 <IconButton size="small" color="error"
@@ -604,7 +718,7 @@ function LastActionCell({ action, at, by }) {
                                 </IconButton>
                               </span>
                             </Tooltip>
-                          )}
+                          )} */}
                         </div>
                       </TableCell>
                     )}

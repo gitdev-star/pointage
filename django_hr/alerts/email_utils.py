@@ -11,6 +11,40 @@ from django.utils import timezone
 
 HELPDESK_EMAIL = getattr(settings, "HELPDESK_EMAIL", "helpdesk@pb-industries.mg")
 
+def _employee_lifecycle_profiles():
+    """Active HR profiles allowed to receive hire/termination notices."""
+    from accounts.models import HRProfile
+    from django.db.models.functions import Lower
+
+    usernames = [
+        username.lower()
+        for username in getattr(
+            settings,
+            "EMPLOYEE_LIFECYCLE_NOTIFICATION_USERS",
+            [],
+        )
+    ]
+    return HRProfile.objects.annotate(
+        normalized_username=Lower("username"),
+    ).filter(
+        normalized_username__in=usernames,
+        is_active=True,
+    )
+
+
+def _employee_lifecycle_emails():
+    return list(
+        _employee_lifecycle_profiles()
+        .exclude(email="")
+        .values_list("email", flat=True)
+    )
+
+
+def _employee_lifecycle_user_ids():
+    return list(
+        _employee_lifecycle_profiles()
+        .values_list("auth_user_id", flat=True)
+    )
 
 def _base_html(title: str, body_html: str) -> str:
     """Wraps content in a branded HTML email shell."""
@@ -265,20 +299,83 @@ def notify_employee_created(employee, triggered_by: str = "Inconnu"):
         "</table>",
     ])
 
-    hr_emails = list(
-        HRProfile.objects.filter(is_active=True)
-        .exclude(email="")
-        .filter(email__iendswith="@pb-industries.mg")  # exclude test/junk domains (test.com, blanks, etc.)
-        .values_list("email", flat=True)
-    )
-    recipients = list({HELPDESK_EMAIL} | set(hr_emails))
-    print(f"[EMAIL DEBUG] notify_employee_created recipients ({len(recipients)}): {recipients}")
+    # hr_emails = list(
+    #     HRProfile.objects.filter(is_active=True)
+    #     .exclude(email="")
+    #     .filter(email__iendswith="@pb-industries.mg")  # exclude test/junk domains (test.com, blanks, etc.)
+    #     .values_list("email", flat=True)
+    # )
+    # recipients = list({HELPDESK_EMAIL} | set(hr_emails))
+    # print(f"[EMAIL DEBUG] notify_employee_created recipients ({len(recipients)}): {recipients}")
 
-    html = _base_html("Nouvel employé créé", body_html)
-    _send(subject, html, text, recipients)
-    _notify_inapp(subject, f"Employe: {emp.full_name} | Contrat: {emp.contract_type}", level="success", category="employee")
+    # html = _base_html("Nouvel employé créé", body_html)
+    # _send(subject, html, text, recipients)
+    # _notify_inapp(subject, f"Employe: {emp.full_name} | Contrat: {emp.contract_type}", level="success", category="employee")
     
-    
+    recipients = list(
+        dict.fromkeys(
+            email.strip().lower()
+            for email in getattr(
+                settings,
+                "EMPLOYEE_CREATED_NOTIFICATION_EMAILS",
+                [],
+            )
+            if email.strip()
+        )
+    )
+
+    print(
+        "[EMAIL DEBUG] "
+        f"notify_employee_created recipients "
+        f"({len(recipients)}): {recipients}"
+    )
+
+    if not recipients:
+        print(
+            "[EMAIL WARNING] Aucun destinataire configuré "
+            "pour la création d'un employé."
+        )
+        return
+
+    html = _base_html(
+        "Nouvel employé créé",
+        body_html,
+    )
+
+    _send(
+        subject,
+        html,
+        text,
+        recipients,
+    )
+
+    from django.db.models.functions import Lower
+
+    recipient_user_ids = list(
+        HRProfile.objects
+        .annotate(
+            normalized_email=Lower("email")
+        )
+        .filter(
+            normalized_email__in=recipients,
+            is_active=True,
+        )
+        .values_list(
+            "auth_user_id",
+            flat=True,
+        )
+    )
+
+    _notify_inapp(
+        subject,
+        (
+            f"Employé : {emp.full_name} | "
+            f"Contrat : {emp.contract_type}"
+        ),
+        level="success",
+        category="employee",
+        user_ids=recipient_user_ids,
+    )
     
 def notify_bulk_resiliation(employees: list, triggered_by: str = "Système"):
     """Fired after a CSV import that terminated one or more employees.
@@ -503,31 +600,79 @@ def notify_maternity_ending_soon(maternity, days_remaining: int):
 # In-app notification helper
 # ─────────────────────────────────────────────────────────────
 
-def _notify_inapp(title, message, level="info", category="system"):
+# def _notify_inapp(title, message, level="info", category="system"):
+#     try:
+#         from alerts.models import InAppNotification
+#         from accounts.models import HRProfile
+#         user_ids = list(HRProfile.objects.values_list("auth_user_id", flat=True))
+#         if not user_ids:
+#             # Fallback: single broadcast if no HR profiles found
+#             InAppNotification.objects.create(
+#                 auth_user_id=None,
+#                 title=title,
+#                 message=message,
+#                 level=level,
+#                 category=category,
+#             )
+#         else:
+#             for uid in user_ids:
+#                 InAppNotification.objects.create(
+#                     auth_user_id=uid,
+#                     title=title,
+#                     message=message,
+#                     level=level,
+#                     category=category,
+#                 )
+#     except Exception as exc:
+#         print(f"[INAPP ERROR] {title}: {exc}")
+
+def _notify_inapp(
+    title,
+    message,
+    level="info",
+    category="system",
+    user_ids=None,
+):
+    """
+    Crée des notifications uniquement pour les utilisateurs
+    explicitement fournis.
+
+    Une liste absente ou vide ne déclenche jamais une diffusion
+    générale.
+    """
     try:
         from alerts.models import InAppNotification
-        from accounts.models import HRProfile
-        user_ids = list(HRProfile.objects.values_list("auth_user_id", flat=True))
+
         if not user_ids:
-            # Fallback: single broadcast if no HR profiles found
-            InAppNotification.objects.create(
-                auth_user_id=None,
-                title=title,
-                message=message,
-                level=level,
-                category=category,
+            print(
+                "[INAPP WARNING] Notification ignorée : "
+                f"aucun destinataire explicite — {title}"
             )
-        else:
-            for uid in user_ids:
-                InAppNotification.objects.create(
-                    auth_user_id=uid,
+            return
+
+        destinataires = {
+            int(user_id)
+            for user_id in user_ids
+            if user_id
+        }
+
+        InAppNotification.objects.bulk_create(
+            [
+                InAppNotification(
+                    auth_user_id=user_id,
                     title=title,
                     message=message,
                     level=level,
                     category=category,
                 )
+                for user_id in destinataires
+            ]
+        )
+
     except Exception as exc:
-        print(f"[INAPP ERROR] {title}: {exc}")
+        print(
+            f"[INAPP ERROR] {title}: {exc}"
+        )
 
 
 def notify_maternity_returned(maternity, triggered_by: str = "Inconnu"):
@@ -583,6 +728,18 @@ MONTH_NAMES_FR = [
     "Juillet", "Aout", "Septembre", "Octobre", "Novembre", "Decembre",
 ]
 
+JOURS_FR = {
+    "Monday": "Lundi", "Tuesday": "Mardi", "Wednesday": "Mercredi", "Thursday": "Jeudi",
+    "Friday": "Vendredi", "Saturday": "Samedi", "Sunday": "Dimanche",
+}
+
+
+def format_heures(heures) -> str:
+    """12.5 → '12h30' ; None → ''."""
+    if heures is None:
+        return ""
+    minutes = int(round(heures * 60))
+    return f"{minutes // 60}h{minutes % 60:02d}"
 
 def notify_monthly_hc_late_report(month: int, year: int, min_late: int, rows: list, recipients: list = None):
     """Monthly late-report summary for HC (managers) employees only.
@@ -607,13 +764,14 @@ def notify_monthly_hc_late_report(month: int, year: int, min_late: int, rows: li
         "Nom", "Matricule", "Departement", "Poste",
         "Nb retards", "Jours presents", "Taux retard (%)",
         "Date", "Jour", "Heure arrivee", "Minutes de retard",
+        "Heure sortie", "Heures effectuees",
     ])
     for r in rows:
         late_days = r.get("late_days") or []
         if not late_days:
             writer.writerow([
                 r["full_name"], r["employee_id"], r.get("department", "—"), r.get("job_title", "—"),
-                r["late_count"], r["total_days_present"], r["late_rate_pct"], "", "", "", "",
+                r["late_count"], r["total_days_present"], r["late_rate_pct"], "", "", "", "", "", "",
             ])
             continue
         for i, ld in enumerate(late_days):
@@ -626,9 +784,11 @@ def notify_monthly_hc_late_report(month: int, year: int, min_late: int, rows: li
                 r["total_days_present"] if i == 0 else "",
                 r["late_rate_pct"]      if i == 0 else "",
                 ld.get("date", ""),
-                ld.get("day_name", ""),
+                JOURS_FR.get(ld.get("day_name", ""), ld.get("day_name", "")),
                 ld.get("arrival") or "—",
                 ld.get("minutes_late", 0),
+                ld.get("departure") or "—",
+                format_heures(ld.get("hours_done")) or "—",
             ])
     csv_content = buf.getvalue()
 

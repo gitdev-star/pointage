@@ -194,6 +194,15 @@ CACHE_TTL_SHORT  = 60 * 5
 CACHE_TTL_MEDIUM = 60 * 30
 CACHE_TTL_LONG   = 60 * 60
 
+EMPLOYEE_CREATED_NOTIFICATION_EMAILS = [
+    email.strip().lower()
+    for email in os.getenv(
+        "EMPLOYEE_CREATED_NOTIFICATION_EMAILS",
+        "",
+    ).split(",")
+    if email.strip()
+]
+
 # ── Email ──────────────────────────────────────────────
 EMAIL_BACKEND       = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
 EMAIL_HOST          = os.environ.get("EMAIL_HOST")
@@ -350,3 +359,10 @@ RECRUTEMENT_CODE_SOCIETE_PATH = (
     / "documents_onboarding"
     / "code-societe.pdf"
 )
+
+
+# Heures supplémentaires : 40h normales, jusqu'à 60h (20h tolérées)
+OVERTIME_NORMAL_HOURS = float(os.getenv("OVERTIME_NORMAL_HOURS", "40"))
+OVERTIME_LIMIT_HOURS  = float(os.getenv("OVERTIME_LIMIT_HOURS", "60"))
+
+

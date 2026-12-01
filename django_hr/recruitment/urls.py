@@ -18,7 +18,9 @@ from .views import (
     DocumentCandidatViewSet,
     EmbaucheViewSet,
     CompteRenduEntretienCadreViewSet,
-    TachePreparationEmbaucheViewSet
+    MesComptesRendusViewSet,
+    TachePreparationEmbaucheViewSet,
+    DesistementEmbaucheViewSet,
 )
 
 
@@ -85,9 +87,21 @@ router.register(
 )
 
 router.register(
+    r"mes-comptes-rendus",
+    MesComptesRendusViewSet,
+    basename="mes-comptes-rendus",
+)
+
+router.register(
     r"taches-preparation",
     TachePreparationEmbaucheViewSet,
     basename="tache-preparation",
+)
+
+router.register(
+    r"desistements",
+    DesistementEmbaucheViewSet,
+    basename="desistement-embauche",
 )
 
 

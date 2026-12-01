@@ -94,6 +94,10 @@ class Employee(models.Model):
         ON_LEAVE   = "ON_LEAVE",   "On Leave"
         TERMINATED = "TERMINATED", "Terminated"
 
+    class CompteBancaire(models.TextChoices):
+        RIB        = "RIB",        "RIB"
+        OUVERTURE  = "OUVERTURE",  "Ouverture"
+
     employee_id      = models.CharField(max_length=100, unique=True)
     first_name       = models.CharField(max_length=255, blank=True, null=True)
     last_name        = models.CharField(max_length=255, blank=True, null=True)
@@ -125,6 +129,7 @@ class Employee(models.Model):
     n_rh             = models.CharField(max_length=100, blank=True, null=True)
     motif_depart     = models.CharField(max_length=500, blank=True, null=True)
     salaire          = models.CharField(max_length=50, blank=True, null=True)
+    compte_bancaire  = models.CharField(max_length=20, choices=CompteBancaire.choices, blank=True, null=True)
     classification   = models.ForeignKey(Classification, on_delete=models.SET_NULL, null=True, blank=True, related_name="employees")
     created_at       = models.DateTimeField(auto_now_add=True, null=True)
     updated_at       = models.DateTimeField(auto_now=True, null=True)
@@ -140,6 +145,17 @@ class Employee(models.Model):
 
     def __str__(self):
         return f"{self.employee_id} - {self.last_name} {self.first_name}"
+
+    def save(self, *args, **kwargs):
+        # On creation only: default the badge number to the employee_id
+        # when it is numeric and not already used by another employee.
+        if self._state.adding and self.device_user_id is None:
+            raw = str(self.employee_id or "").strip()
+            if raw.isdigit() and len(raw) <= 9:
+                cand = int(raw)
+                if not Employee.objects.filter(device_user_id=cand).exists():
+                    self.device_user_id = cand
+        super().save(*args, **kwargs)
 
     @property
     def full_name(self):
@@ -294,3 +310,4 @@ class CantineListItem(models.Model):
 
     def __str__(self):
         return f"{self.nom} {self.prenom} ({self.matricule})"
+from . import org_sync_signals  # noqa: F401,E402

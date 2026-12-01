@@ -1,4 +1,5 @@
 import React, {
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -104,44 +105,60 @@ function IconeFichier({
   );
 }
 
+// Lieu de travail repris du site de la demande : PBI1 → « PBI 1 » (SITE_1).
+// Un site sans équivalent (ex : Atelier Centrale) laisse le champ vide.
+function lieuDepuisSite(recrutement) {
+  const demande =
+    recrutement?.demande_detail ||
+    recrutement?.demande ||
+    {};
+
+  const site = String(
+    demande.factory_nom || recrutement?.factory_nom || ""
+  )
+    .replace(/\s+/g, "")
+    .toUpperCase();
+
+  const correspondance = site.match(/^PBI?([123])$/);
+
+  return correspondance ? `SITE_${correspondance[1]}` : "";
+}
+
 export default function EtapeFicheTransparence({
   recrutement,
   onComplete,
 }) {
-  const ficheExistante =
-    recrutement?.ficheTransparence ||
-    recrutement?.fiche_transparence ||
-    null;
+  const processusId =
+    recrutement?.id ||
+    recrutement?.processus_id;
+
+  const fichesInitiales =
+    recrutement?.fiches_transparence ||
+    (recrutement?.fiche_transparence
+      ? [recrutement.fiche_transparence]
+      : []);
+
+  const [fiches, setFiches] =
+    useState(fichesInitiales);
+
+  const [chargementFiches, setChargementFiches] =
+    useState(true);
 
   const [
     dateFiche,
     setDateFiche,
-  ] = useState(
-    ficheExistante?.date_fiche ||
-    dateDuJour()
-  );
+  ] = useState(dateDuJour());
+
+  // Lieu imposé par le site de la demande : non modifiable.
+  const lieuImpose = lieuDepuisSite(recrutement);
 
   const [lieu, setLieu] =
-    useState(
-      ficheExistante?.lieu || ""
-    );
+    useState(lieuImpose);
 
   const [
     observations,
     setObservations,
-  ] = useState(
-    ficheExistante?.observations ||
-    ""
-  );
-
-  const [
-    originalSigne,
-    setOriginalSigne,
-  ] = useState(
-    Boolean(
-      ficheExistante?.original_signe
-    )
-  );
+  ] = useState("");
 
   const [fichier, setFichier] =
     useState(null);
@@ -165,20 +182,61 @@ export default function EtapeFicheTransparence({
       );
     }, [recrutement]);
 
-  const fichierExistantUrl =
-    ficheExistante?.fichier_url ||
-    ficheExistante?.fichier ||
-    null;
+  useEffect(() => {
+    let actif = true;
 
-  const nomFichierExistant =
-    fichierExistantUrl
-      ? decodeURIComponent(
-          fichierExistantUrl
-            .split("/")
-            .pop()
-            .split("?")[0]
-        )
-      : "";
+    async function chargerFiches() {
+      if (!processusId) {
+        setChargementFiches(false);
+        return;
+      }
+
+      try {
+        const resultat =
+          await recrutementApi
+            .obtenirFichesTransparence({
+              processus: processusId,
+            });
+
+        if (actif) {
+          const liste = resultat.fiches || [];
+          setFiches(liste);
+          reprendreDerniereFiche(liste);
+        }
+      } catch (error) {
+        if (actif) {
+          setErreur(obtenirErreur(error));
+        }
+      } finally {
+        if (actif) {
+          setChargementFiches(false);
+        }
+      }
+    }
+
+    chargerFiches();
+
+    return () => {
+      actif = false;
+    };
+  }, [processusId]);
+
+  // Affiche dans le formulaire les informations de la fiche la plus
+  // récente, pour qu'on retrouve ce qui a été saisi en revenant sur
+  // l'étape (le fichier, lui, reste à joindre pour une nouvelle fiche).
+  function reprendreDerniereFiche(liste) {
+    if (!liste.length) return;
+
+    const derniere = [...liste].sort((a, b) =>
+      String(b.date_upload || b.date_fiche || "").localeCompare(
+        String(a.date_upload || a.date_fiche || "")
+      )
+    )[0];
+
+    if (derniere.date_fiche) setDateFiche(derniere.date_fiche);
+    if (derniere.lieu && !lieuImpose) setLieu(derniere.lieu);
+    setObservations(derniere.observations || "");
+  }
 
   const modifierChamp = (
     callback,
@@ -260,20 +318,9 @@ export default function EtapeFicheTransparence({
       return;
     }
 
-    if (
-      !fichier &&
-      !fichierExistantUrl
-    ) {
+    if (!fichier) {
       setErreur(
         "Le fichier de la fiche de transparence est obligatoire."
-      );
-
-      return;
-    }
-
-    if (!originalSigne) {
-      setErreur(
-        "Confirmez que la fiche originale est remplie et signée."
       );
 
       return;
@@ -285,12 +332,8 @@ export default function EtapeFicheTransparence({
       const fiche =
         await recrutementApi
           .enregistrerFicheTransparence({
-            ficheId:
-              ficheExistante?.id ||
-              null,
-
             processusId:
-              recrutement.id,
+              processusId,
 
             dateFiche,
 
@@ -301,20 +344,20 @@ export default function EtapeFicheTransparence({
             observations:
               observations.trim(),
 
-            originalSigne,
+            originalSigne: true,
           });
 
-      setMessage(
-        ficheExistante
-          ? "La fiche de transparence a été mise à jour."
-          : "La fiche de transparence a été enregistrée."
-      );
+      setFiches((precedentes) => [
+        fiche,
+        ...precedentes,
+      ]);
 
-      onComplete?.({
-        etape: 3,
-        ficheTransparence:
-          fiche,
-      });
+      setDateFiche(fiche?.date_fiche || dateFiche);
+      setLieu(fiche?.lieu || lieu);
+      setFichier(null);
+      setMessage(
+        "La nouvelle fiche de transparence a été ajoutée."
+      );
     } catch (error) {
       console.error(
         "Erreur fiche de transparence :",
@@ -382,6 +425,75 @@ export default function EtapeFicheTransparence({
         </div>
       </div>
 
+      {/* Historique des fiches */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-slate-900">
+              Fiches déjà enregistrées
+            </h3>
+            <p className="mt-1 text-sm text-slate-500">
+              Les anciennes fiches sont conservées et ne sont jamais remplacées.
+            </p>
+          </div>
+
+          <span className="rounded-full bg-blue-100 px-3 py-1 text-xs font-semibold text-blue-700">
+            {fiches.length} fiche(s)
+          </span>
+        </div>
+
+        {chargementFiches ? (
+          <div className="mt-4 flex items-center gap-2 text-sm text-slate-500">
+            <Loader2 size={16} className="animate-spin" />
+            Chargement des fiches...
+          </div>
+        ) : fiches.length === 0 ? (
+          <p className="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-500">
+            Aucune fiche de transparence enregistrée.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {fiches.map((fiche, index) => {
+              const url = fiche.fichier_url || fiche.fichier;
+              const nom = url
+                ? decodeURIComponent(url.split("/").pop().split("?")[0])
+                : `Fiche ${fiches.length - index}`;
+
+              return (
+                <div
+                  key={fiche.id}
+                  className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <IconeFichier nom={nom} />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-slate-800">
+                        {nom}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {fiche.date_fiche} · {fiche.lieu_libelle || fiche.lieu}
+                      </p>
+                    </div>
+                  </div>
+
+                  {url && (
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-blue-700"
+                    >
+                      <ExternalLink size={16} />
+                      Ouvrir
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Informations */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h3 className="mb-5 font-semibold text-slate-900">
@@ -429,7 +541,13 @@ export default function EtapeFicheTransparence({
             </label>
 
             <select
-              value={lieu}
+              value={lieuImpose || lieu}
+              disabled={Boolean(lieuImpose)}
+              title={
+                lieuImpose
+                  ? "Repris du site de la demande de recrutement"
+                  : undefined
+              }
               onChange={(event) =>
                 modifierChamp(
                   setLieu,
@@ -445,6 +563,9 @@ export default function EtapeFicheTransparence({
                 focus:border-blue-500
                 focus:ring-2
                 focus:ring-blue-100
+                disabled:cursor-not-allowed
+                disabled:bg-slate-100
+                disabled:text-slate-500
               "
             >
               <option value="">
@@ -499,13 +620,11 @@ export default function EtapeFicheTransparence({
             />
 
             <p className="mt-3 text-sm font-semibold text-slate-800">
-              {fichierExistantUrl
-                ? "Remplacer le fichier"
-                : "Sélectionner le fichier"}
+              Sélectionner une nouvelle fiche
             </p>
 
             <p className="mt-1 text-xs text-slate-500">
-              PDF, PNG, JPG ou JPEG —
+              PDF, PNG, JPG ou JPEG -
               10 Mo maximum
             </p>
 
@@ -558,42 +677,6 @@ export default function EtapeFicheTransparence({
           </div>
         )}
 
-        {fichierExistantUrl &&
-          !fichier && (
-            <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <IconeFichier
-                  nom={
-                    nomFichierExistant
-                  }
-                />
-
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-blue-900">
-                    {nomFichierExistant ||
-                      "Fiche enregistrée"}
-                  </p>
-
-                  <p className="mt-1 text-xs text-blue-700">
-                    Fichier actuellement
-                    enregistré
-                  </p>
-                </div>
-              </div>
-
-              <a
-                href={fichierExistantUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-blue-700"
-              >
-                <ExternalLink
-                  size={16}
-                />
-                Ouvrir
-              </a>
-            </div>
-          )}
       </section>
 
       {/* Observations */}
@@ -625,34 +708,6 @@ export default function EtapeFicheTransparence({
         />
       </section>
 
-      {/* Confirmation */}
-      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
-        <input
-          type="checkbox"
-          checked={originalSigne}
-          onChange={(event) =>
-            modifierChamp(
-              setOriginalSigne,
-              event.target.checked
-            )
-          }
-          className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600"
-        />
-
-        <div>
-          <p className="text-sm font-semibold text-amber-900">
-            Je confirme que la fiche
-            originale est remplie et signée
-          </p>
-
-          <p className="mt-1 text-xs text-amber-700">
-            Le document papier original
-            devra être conservé dans les
-            archives RH.
-          </p>
-        </div>
-      </label>
-
       <div className="flex justify-end">
         <button
           type="submit"
@@ -660,9 +715,7 @@ export default function EtapeFicheTransparence({
             isSubmitting ||
             !dateFiche ||
             !lieu ||
-            (!fichier &&
-              !fichierExistantUrl) ||
-            !originalSigne
+            !fichier
           }
           className="
             inline-flex items-center
@@ -686,9 +739,31 @@ export default function EtapeFicheTransparence({
 
           {isSubmitting
             ? "Enregistrement..."
-            : ficheExistante
-              ? "Mettre à jour et continuer"
-              : "Enregistrer et continuer"}
+            : "Ajouter cette fiche"}
+        </button>
+      </div>
+
+      <div className="flex justify-end border-t border-slate-200 pt-5">
+        <button
+          type="button"
+          disabled={
+            isSubmitting ||
+            chargementFiches ||
+            fiches.length === 0
+          }
+          onClick={() =>
+            onComplete?.({
+              etape: 2,
+              ficheTransparence:
+                fiches[0],
+              fichesTransparence:
+                fiches,
+            })
+          }
+          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <CheckCircle2 size={17} />
+          Continuer vers le suivi des candidatures
         </button>
       </div>
     </form>

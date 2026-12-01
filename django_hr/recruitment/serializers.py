@@ -3,7 +3,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from accounts.permissions import get_hr_profile
-from employees.models import Employee
+from employees.models import Department, Employee
 
 from .models import (
     ajouter_jours_ouvres,
@@ -18,23 +18,25 @@ from .models import (
     Embauche,
     CompteRenduEntretienCadre,
     TachePreparationEmbauche,
+    DesistementEmbauche,
 )
 
 
 DOCUMENTS_RH_PAR_DEFAUT = [
+    "Fiche de renseignements",
     "2 photocopies de la CIN",
     "1 photocopie légalisée de la CIN",
     "2 certificats de résidence",
     "4 photos récentes",
     "1 photocopie de la carte CNAPS",
-    "Numéro de compte bancaire — RIB de 23 chiffres",
+    "Numéro de compte bancaire - RIB de 23 chiffres",
     (
         "Copie du livret de famille ou actes de naissance "
         "des enfants de moins de 21 ans"
     ),
-    "Photocopies de tous les diplômes",
+    "Photocopies de tous les diplôme",
     "Copies des certificats de travail",
-    "CV et demande d’emploi",
+    "CV et demande d'emploi",
 ]
 
 
@@ -65,7 +67,7 @@ def valider_fichier(
         )
 
         raise serializers.ValidationError(
-            f"Formats autorisés : {extensions}."
+            f"Formats autorisés: {extensions}."
         )
 
     taille_maximale = 10 * 1024 * 1024
@@ -222,6 +224,14 @@ class DemandeRecrutementSerializer(
         read_only=True,
     )
 
+    # Nom choisi dans la liste fixe du formulaire ;
+    # le département est retrouvé ou créé dans le site.
+    departement_choisi = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+    )
+
     statut_libelle = serializers.CharField(
         source="get_statut_display",
         read_only=True,
@@ -269,13 +279,6 @@ class DemandeRecrutementSerializer(
             "reference",
             "demandeur",
 
-            # Remplis automatiquement avec
-            # les informations de l’utilisateur connecté.
-            "matricule_demandeur",
-            "nom_demandeur",
-            "poste_demandeur",
-            "departement_demandeur",
-
             "statut",
             "motif_decision",
             "decide_par",
@@ -290,6 +293,24 @@ class DemandeRecrutementSerializer(
             "date_creation",
             "date_modification",
         ]
+
+        # Remplis automatiquement depuis la fiche
+        # employé ; saisis manuellement sinon.
+        extra_kwargs = {
+            **{
+                champ: {
+                    "required": False,
+                    "allow_blank": True,
+                }
+                for champ in [
+                    "matricule_demandeur",
+                    "nom_demandeur",
+                    "poste_demandeur",
+                    "departement_demandeur",
+                ]
+            },
+            "departement": {"required": False},
+        }
 
     @staticmethod
     def _nom_profil(profil):
@@ -332,6 +353,49 @@ class DemandeRecrutementSerializer(
 
     def validate(self, donnees):
         instance = self.instance
+
+        nom_departement = (
+            donnees.pop("departement_choisi", "")
+            or ""
+        ).strip()
+
+        if nom_departement:
+            factory_choisie = donnees.get(
+                "factory",
+                getattr(instance, "factory", None),
+            )
+
+            if not factory_choisie:
+                raise serializers.ValidationError(
+                    {"factory": "Sélectionnez un site."}
+                )
+
+            departement_trouve = (
+                Department.objects
+                .filter(
+                    factory=factory_choisie,
+                    name__iexact=nom_departement,
+                )
+                .first()
+            )
+
+            if not departement_trouve:
+                departement_trouve = (
+                    Department.objects.create(
+                        factory=factory_choisie,
+                        name=nom_departement,
+                    )
+                )
+
+            donnees["departement"] = departement_trouve
+
+        if (
+            not donnees.get("departement")
+            and not getattr(instance, "departement_id", None)
+        ):
+            raise serializers.ValidationError(
+                {"departement": "Sélectionnez un département."}
+            )
 
         nombre_cdi = donnees.get(
             "nombre_cdi",
@@ -434,8 +498,8 @@ class DemandeRecrutementSerializer(
             raise serializers.ValidationError(
                 {
                     "departement": (
-                        "Ce département n’appartient "
-                        "pas au site sélectionné."
+                        "Ce département n' appartient "
+                        "pas au site sélectionné"
                     )
                 }
             )
@@ -456,12 +520,28 @@ class DemandeRecrutementSerializer(
                         "date_prevue_recrutement": (
                             "La date doit respecter "
                             "un délai minimum de "
-                            "5 jours ouvrés."
+                            "5 jours ouverts."
                         )
                     }
                 )
 
         return donnees
+
+    def update(self, instance, validated_data):
+        # Les informations du demandeur sont
+        # figées après la création.
+        for champ in [
+            "matricule_demandeur",
+            "nom_demandeur",
+            "poste_demandeur",
+            "departement_demandeur",
+        ]:
+            validated_data.pop(champ, None)
+
+        return super().update(
+            instance,
+            validated_data,
+        )
 
     def obtenir_employe_connecte(
         self,
@@ -480,7 +560,7 @@ class DemandeRecrutementSerializer(
         )
 
         # Recherche prioritaire avec
-        # l’identifiant d’authentification.
+        # l'identifiant d'authentification.
         employe = (
             employes
             .filter(
@@ -491,7 +571,7 @@ class DemandeRecrutementSerializer(
             .first()
         )
 
-        # Recherche avec l’adresse e-mail AD.
+        # Recherche avec l'adresse e-mail AD.
         if (
             not employe
             and profil.email
@@ -507,7 +587,7 @@ class DemandeRecrutementSerializer(
             )
 
         # Le username peut parfois contenir
-        # directement l’adresse e-mail.
+        # directement l'adresse e-mail.
         if (
             not employe
             and profil.username
@@ -549,18 +629,6 @@ class DemandeRecrutementSerializer(
                     correspondances.first()
                 )
 
-        if not employe:
-            raise serializers.ValidationError(
-                {
-                    "demandeur": (
-                        "Aucun employé actif ne "
-                        "correspond au compte connecté. "
-                        "Vérifiez l’adresse e-mail, "
-                        "le statut et auth_user_id."
-                    )
-                }
-            )
-
         return employe
 
     @transaction.atomic
@@ -579,7 +647,7 @@ class DemandeRecrutementSerializer(
             raise serializers.ValidationError(
                 {
                     "demandeur": (
-                        "Le profil de l’utilisateur "
+                        "Le profil de l'utilisateur "
                         "connecté est introuvable."
                     )
                 }
@@ -591,47 +659,65 @@ class DemandeRecrutementSerializer(
             )
         )
 
-        nom_complet = " ".join(
-            valeur.strip()
-            for valeur in [
-                employe.first_name or "",
-                employe.last_name or "",
-            ]
-            if valeur and valeur.strip()
-        )
+        def saisie(champ):
+            return (
+                validated_data.get(champ) or ""
+            ).strip()
+
+        nom_complet = ""
+        if employe:
+            nom_complet = " ".join(
+                valeur.strip()
+                for valeur in [
+                    employe.first_name or "",
+                    employe.last_name or "",
+                ]
+                if valeur and valeur.strip()
+            )
+
+        non_renseigne = "Non renseigné"
 
         validated_data["demandeur"] = profil
 
-        validated_data[
-            "matricule_demandeur"
-        ] = employe.employee_id
+        # La fiche employé est prioritaire ; les
+        # valeurs saisies complètent les manques.
+        validated_data["matricule_demandeur"] = (
+            (employe.employee_id if employe else "")
+            or saisie("matricule_demandeur")
+            or non_renseigne
+        )
 
-        validated_data[
-            "nom_demandeur"
-        ] = (
+        validated_data["nom_demandeur"] = (
             nom_complet
-            or profil.username
+            or saisie("nom_demandeur")
+            or self._nom_profil(profil)
+            or non_renseigne
         )
 
-        validated_data[
-            "poste_demandeur"
-        ] = (
-            employe.job_title.name
-            if employe.job_title
-            else profil.job_title
-            or "Non renseigné"
+        validated_data["poste_demandeur"] = (
+            (
+                employe.job_title.name
+                if employe and employe.job_title
+                else ""
+            )
+            or saisie("poste_demandeur")
+            or profil.job_title
+            or non_renseigne
         )
 
-        validated_data[
-            "departement_demandeur"
-        ] = (
-            employe.department.name
-            if employe.department
-            else (
+        validated_data["departement_demandeur"] = (
+            (
+                employe.department.name
+                if employe and employe.department
+                else ""
+            )
+            or saisie("departement_demandeur")
+            or (
                 profil.department.name
                 if profil.department
-                else "Non renseigné"
+                else ""
             )
+            or non_renseigne
         )
 
         return super().create(
@@ -915,7 +1001,7 @@ class CompteRenduEntretienCadreSerializer(
             .TypeRecrutement.CADRE
         ):
             raise serializers.ValidationError(
-                "Ce candidat appartient à un "
+                "Ce candidat appartient à  un "
                 "recrutement d’ouvriers."
             )
 
@@ -1115,7 +1201,7 @@ class CompteRenduEntretienCadreSerializer(
             raise serializers.ValidationError(
                 {
                     "detail": (
-                        "Un compte rendu déjà "
+                        "Un compte rendu déjà  "
                         "envoyé au DRH ne peut "
                         "plus être modifié."
                     )
@@ -1242,7 +1328,7 @@ class OffreRecrutementSerializer(
             raise serializers.ValidationError(
                 {
                     "fichier": (
-                        "Le fichier de l’offre "
+                        "Le fichier de l'offre "
                         "est obligatoire."
                     )
                 }
@@ -1318,9 +1404,10 @@ class PublicationOffreSerializer(
             "date_publication": {
                 "required": True,
             },
+            # La date limite n'est plus demandée.
             "date_limite_candidature": {
-                "required": True,
-                "allow_null": False,
+                "required": False,
+                "allow_null": True,
             },
             "lien_ou_reference": {
                 "required": False,
@@ -1407,16 +1494,6 @@ class PublicationOffreSerializer(
             )
         )
 
-        if not date_limite:
-            raise serializers.ValidationError(
-                {
-                    "date_limite_candidature": (
-                        "La date limite de "
-                        "candidature est obligatoire."
-                    )
-                }
-            )
-
         if (
             date_publication
             and date_limite
@@ -1427,7 +1504,7 @@ class PublicationOffreSerializer(
                 {
                     "date_limite_candidature": (
                         "La date limite doit être "
-                        "postérieure ou égale à la "
+                        "postérieure ou égale à  la "
                         "date de publication."
                     )
                 }
@@ -1451,7 +1528,7 @@ class PublicationOffreSerializer(
                         "date_limite_candidature": (
                             "La date limite de "
                             "candidature doit être "
-                            "antérieure à la date "
+                            "antérieure à  la date "
                             "prévue du recrutement."
                         )
                     }
@@ -1478,7 +1555,7 @@ class PublicationOffreSerializer(
                     {
                         "processus": (
                             "Une publication existe "
-                            "déjà pour ce processus. "
+                            "déjà  pour ce processus. "
                             "Modifiez la publication "
                             "existante."
                         )
@@ -1701,34 +1778,6 @@ class FicheTransparenceSerializer(
                 }
             )
 
-        if processus:
-            fiche_existante = (
-                FicheTransparence.objects
-                .filter(
-                    processus=processus
-                )
-            )
-
-            if instance:
-                fiche_existante = (
-                    fiche_existante.exclude(
-                        pk=instance.pk
-                    )
-                )
-
-            if fiche_existante.exists():
-                raise serializers.ValidationError(
-                    {
-                        "processus": (
-                            "Une fiche de "
-                            "transparence existe déjà "
-                            "pour ce processus. "
-                            "Modifiez la fiche "
-                            "existante."
-                        )
-                    }
-                )
-
         return attrs
 
 
@@ -1822,6 +1871,25 @@ class CandidatSerializer(
         serializers.SerializerMethodField()
     )
 
+    # Rédacteurs du compte rendu (profils RH), et demandeur
+    # de la demande, proposé par défaut à la planification.
+    redacteurs_compte_rendu = (
+        serializers.PrimaryKeyRelatedField(
+            many=True,
+            read_only=True,
+        )
+    )
+
+    demandeur_profil_id = (
+        serializers.SerializerMethodField()
+    )
+
+    # Nom du CV seulement : le fichier se télécharge par l'API
+    # (authentifiée), jamais par son adresse /media/.
+    cv_nom = (
+        serializers.SerializerMethodField()
+    )
+
     class Meta:
         model = Candidat
 
@@ -1838,9 +1906,16 @@ class CandidatSerializer(
             "date_candidature",
             "date_entretien_prevue",
             "date_entretien_realisee",
+            "emails_participants_entretien",
+            "redacteurs_compte_rendu",
+            "demandeur_profil_id",
+            "cv_nom",
+            "date_mail_compte_rendu",
+            "date_relance_compte_rendu",
 
             "source",
             "fiche_test",
+            "fiche_test_recue",
 
             "statut",
             "statut_libelle",
@@ -1873,6 +1948,9 @@ class CandidatSerializer(
             "statut",
             "date_entretien_prevue",
             "date_entretien_realisee",
+            "emails_participants_entretien",
+            "date_mail_compte_rendu",
+            "date_relance_compte_rendu",
             "date_creation",
             "date_modification",
         ]
@@ -1958,6 +2036,21 @@ class CandidatSerializer(
             candidat.date_entretien_prevue
             is not None
         )
+
+    def get_demandeur_profil_id(
+        self,
+        candidat,
+    ):
+        return candidat.processus.demande.demandeur_id
+
+    def get_cv_nom(
+        self,
+        candidat,
+    ):
+        if not candidat.cv:
+            return None
+
+        return candidat.cv_nom_original or "CV"
 
     def get_peut_rediger_compte_rendu(
         self,
@@ -2053,7 +2146,7 @@ class CandidatSerializer(
         ):
             raise serializers.ValidationError(
                 "Une fiche de test ne peut "
-                "pas être ajoutée à un "
+                "pas être ajoutée à  un "
                 "candidat cadre."
             )
 
@@ -2107,6 +2200,29 @@ class CandidatSerializer(
 class DocumentCandidatSerializer(
     serializers.ModelSerializer
 ):
+    def validate(self, attrs):
+        recu = attrs.get(
+            "recu",
+            getattr(self.instance, "recu", False),
+        )
+
+        remarque = attrs.get(
+            "remarque",
+            getattr(self.instance, "remarque", ""),
+        )
+
+        if not recu and not str(remarque).strip():
+            raise serializers.ValidationError(
+                {
+                    "remarque": (
+                        "Une remarque est obligatoire "
+                        "lorsque la pièce n'est pas reçue."
+                    )
+                }
+            )
+
+        return attrs
+
     class Meta:
         model = DocumentCandidat
 
@@ -2329,7 +2445,7 @@ class EmbaucheSerializer(
             ):
                 raise serializers.ValidationError(
                     "Seul un candidat cadre retenu "
-                    "peut être traité pour l’embauche."
+                    "peut être traité pour l'embauche."
                 )
 
             # Aucun Retour RH pour les cadres.
@@ -2346,34 +2462,15 @@ class EmbaucheSerializer(
         ):
             raise serializers.ValidationError(
                 "Seul un candidat ouvrier reçu "
-                "peut être traité pour l’embauche."
+                "peut être traité pour l'embauche."
             )
 
-        try:
-            retour_rh = candidat.retour_rh
-        except RetourRHCandidat.DoesNotExist:
-            raise serializers.ValidationError(
-                "Le Retour RH de ce candidat "
-                "n’a pas encore été enregistré."
-            )
-
-        if not retour_rh.liste_remise:
-            raise serializers.ValidationError(
-                "La liste des documents n’a pas "
-                "encore été remise à ce candidat."
-            )
-
+        # La liste des dossiers à fournir est facultative.
         return candidat
 
     def validate_verificateur(self, value):
-        value = value.strip()
-
-        if not value:
-            raise serializers.ValidationError(
-                "Le nom du vérificateur est obligatoire."
-            )
-
-        return value
+        # Facultatif : rempli automatiquement avec l'utilisateur connecté.
+        return (value or "").strip()
 
     def validate(self, attrs):
         candidat = attrs.get(
@@ -2406,7 +2503,7 @@ class EmbaucheSerializer(
                     {
                         "type_contrat": (
                             "Aucun recrutement CDI "
-                            "n’est prévu dans cette demande."
+                            "n'est prévu dans cette demande."
                         )
                     }
                 )
@@ -2420,7 +2517,7 @@ class EmbaucheSerializer(
                     {
                         "type_contrat": (
                             "Aucun recrutement CDD "
-                            "n’est prévu dans cette demande."
+                            "n'est prévu dans cette demande."
                         )
                     }
                 )
@@ -2446,23 +2543,323 @@ class EmbaucheSerializer(
                 raise serializers.ValidationError(
                     {
                         "detail": (
-                            "La checklist d’onboarding cadre ne peut "
+                            "La checklist d'onboarding cadre ne peut "
                             "pas être modifiée pour un recrutement ouvrier."
                         )
                     }
                 )
 
+            # Avec un e-mail, seul l'envoi réussi valide le RI et le Code
+            # société ; les cases à la main ne servent qu'aux candidats
+            # sans e-mail (documents remis en main propre).
+            if est_cadre and (candidat.email or "").strip():
+                attrs.pop("reglement_interieur_communique", None)
+                attrs.pop("code_societe_communique", None)
+
         return attrs
 
+class DesistementEmbaucheSerializer(
+    serializers.ModelSerializer
+):
+    candidat_id = serializers.IntegerField(
+        source="embauche.candidat_id",
+        read_only=True,
+    )
+
+    candidat_nom_complet = serializers.CharField(
+        source="embauche.candidat.nom_complet",
+        read_only=True,
+    )
+
+    candidat_email = serializers.EmailField(
+        source="embauche.candidat.email",
+        read_only=True,
+        allow_null=True,
+    )
+
+    processus_origine_id = serializers.IntegerField(
+        source="embauche.candidat.processus_id",
+        read_only=True,
+    )
+
+    reference_processus_origine = serializers.CharField(
+        source=(
+            "embauche.candidat.processus."
+            "demande.reference"
+        ),
+        read_only=True,
+    )
+
+    poste = serializers.CharField(
+        source=(
+            "embauche.candidat.processus."
+            "demande.poste.name"
+        ),
+        read_only=True,
+    )
+
+    enregistre_par_nom = (
+        serializers.SerializerMethodField()
+    )
+
+    class Meta:
+        model = DesistementEmbauche
+
+        fields = [
+            "id",
+            "embauche",
+
+            "candidat_id",
+            "candidat_nom_complet",
+            "candidat_email",
+
+            "processus_origine_id",
+            "reference_processus_origine",
+            "poste",
+
+            "date_desistement",
+            "motif",
+            "commentaire",
+
+            "relancer_recrutement",
+            "date_reprise_recrutement",
+
+            "date_cloture_initiale",
+            "date_nouvelle_cloture",
+
+            "enregistre_par",
+            "enregistre_par_nom",
+            "date_enregistrement",
+        ]
+
+        read_only_fields = [
+            "id",
+            "enregistre_par",
+            "date_enregistrement",
+            "date_cloture_initiale",
+            "date_nouvelle_cloture",
+        ]
+
+        extra_kwargs = {
+            "motif": {
+                "required": False,
+                "allow_blank": True,
+                "default": "",
+            },
+
+            "commentaire": {
+                "required": False,
+                "allow_blank": True,
+                "default": "",
+            },
+
+            "relancer_recrutement": {
+                "required": False,
+                "default": True,
+            },
+
+            "date_reprise_recrutement": {
+                "required": False,
+                "allow_null": True,
+            },
+        }
+
+    def get_enregistre_par_nom(
+        self,
+        desistement,
+    ):
+        profil = desistement.enregistre_par
+
+        if not profil:
+            return ""
+
+        return (
+            getattr(
+                profil,
+                "nom_complet",
+                "",
+            )
+            or getattr(
+                profil,
+                "username",
+                "",
+            )
+        )
+
+    def validate_embauche(
+        self,
+        embauche,
+    ):
+        if not embauche.confirmee:
+            raise serializers.ValidationError(
+                "Seule une embauche confirmée peut "
+                "faire l'objet d'un désistement."
+            )
+
+        desistement_existant = (
+            DesistementEmbauche.objects
+            .filter(embauche=embauche)
+        )
+
+        if self.instance:
+            desistement_existant = (
+                desistement_existant.exclude(
+                    pk=self.instance.pk
+                )
+            )
+
+        if desistement_existant.exists():
+            raise serializers.ValidationError(
+                "Le désistement de cette personne "
+                "a déjà  été enregistré."
+            )
+
+        return embauche
+
+    def validate_date_desistement(
+        self,
+        valeur,
+    ):
+        if valeur > timezone.localdate():
+            raise serializers.ValidationError(
+                "La date du désistement ne peut "
+                "pas être dans le futur."
+            )
+
+        return valeur
+
+    def validate(self, attrs):
+        instance = self.instance
+
+        date_desistement = attrs.get(
+            "date_desistement",
+            getattr(
+                instance,
+                "date_desistement",
+                None,
+            ),
+        )
+
+        relancer_recrutement = attrs.get(
+            "relancer_recrutement",
+            getattr(
+                instance,
+                "relancer_recrutement",
+                True,
+            ),
+        )
+
+        date_reprise = attrs.get(
+            "date_reprise_recrutement",
+            getattr(
+                instance,
+                "date_reprise_recrutement",
+                None,
+            ),
+        )
+
+        motif = attrs.get(
+            "motif",
+            getattr(
+                instance,
+                "motif",
+                "",
+            ),
+        )
+
+        if relancer_recrutement:
+            if not date_reprise:
+                raise serializers.ValidationError({
+                    "date_reprise_recrutement": (
+                        "La date de reprise est obligatoire "
+                        "lorsque le recrutement est repris."
+                    )
+                })
+
+            if (
+                date_desistement
+                and date_reprise
+                < date_desistement
+            ):
+                raise serializers.ValidationError({
+                    "date_reprise_recrutement": (
+                        "La date de reprise ne peut pas "
+                        "etre anterieure a la date du "
+                        "desistement."
+                    )
+                })
+
+        else:
+            attrs[
+                "date_reprise_recrutement"
+            ] = None
+
+            if not (
+                motif
+                and motif.strip()
+            ):
+                raise serializers.ValidationError({
+                    "motif": (
+                        "Le motif est obligatoire lorsque "
+                        "le recrutement n'est pas repris."
+                    )
+                })
+
+        return attrs
+
+    def create(self, validated_data):
+        request = self.context.get("request")
+
+        profil = (
+            get_hr_profile(request)
+            if request
+            else None
+        )
+
+        validated_data[
+            "enregistre_par"
+        ] = profil
+
+        validated_data.setdefault(
+            "motif",
+            "",
+        )
+
+        validated_data.setdefault(
+            "commentaire",
+            "",
+        )
+
+        return super().create(
+            validated_data
+        )
 
 class ProcessusRecrutementSerializer(
     serializers.ModelSerializer
 ):
+    date_demande = serializers.DateTimeField(
+        source="demande.date_creation",
+        read_only=True,
+    )
+
+    date_cloture_initiale = (
+        serializers.SerializerMethodField()
+    )
+
+    date_reprise_recrutement = (
+        serializers.SerializerMethodField()
+    )
+
+    date_cloture_apres_desistement = (
+        serializers.SerializerMethodField()
+    )
+
     peut_etre_cloture = serializers.BooleanField(
         read_only=True,
     )
 
     cloture_par_nom = serializers.SerializerMethodField()
+    commentaire_blocage_par_nom = serializers.SerializerMethodField()
     demande_detail = (
         DemandeRecrutementSerializer(
             source="demande",
@@ -2487,10 +2884,17 @@ class ProcessusRecrutementSerializer(
         read_only=True,
     )
 
-    fiche_transparence = (
+    fiches_transparence = (
         FicheTransparenceSerializer(
-            read_only=True
+            many=True,
+            read_only=True,
         )
+    )
+
+    # Compatibilite avec les ecrans qui attendent encore une seule
+    # fiche : cette propriete renvoie toujours la plus recente.
+    fiche_transparence = (
+        serializers.SerializerMethodField()
     )
 
     candidats = CandidatSerializer(
@@ -2550,15 +2954,150 @@ class ProcessusRecrutementSerializer(
             "cloture_par",
             "peut_etre_cloture",
             "cloture_par_nom",
+            "commentaire_blocage",
+            "commentaire_blocage_date",
+            "commentaire_blocage_par",
+            "commentaire_blocage_par_nom",
             "date_creation",
             "date_modification",
         ]
+
+    def obtenir_desistements(
+        self,
+        processus,
+    ):
+        nom_cache = (
+            "_desistements_processus_cache"
+        )
+
+        if hasattr(processus, nom_cache):
+            return getattr(
+                processus,
+                nom_cache,
+            )
+
+        desistements = []
+
+        for candidat in processus.candidats.all():
+            try:
+                desistement = (
+                    candidat
+                    .embauche
+                    .desistement
+                )
+            except (
+                Embauche.DoesNotExist,
+                DesistementEmbauche.DoesNotExist,
+            ):
+                continue
+
+            desistements.append(
+                desistement
+            )
+
+        desistements.sort(
+            key=lambda desistement: (
+                desistement.date_enregistrement,
+                desistement.pk,
+            )
+        )
+
+        setattr(
+            processus,
+            nom_cache,
+            desistements,
+        )
+
+        return desistements
+
+    def get_date_cloture_initiale(
+        self,
+        processus,
+    ):
+        desistements = (
+            self.obtenir_desistements(
+                processus
+            )
+        )
+
+        for desistement in desistements:
+            if desistement.date_cloture_initiale:
+                return (
+                    desistement
+                    .date_cloture_initiale
+                )
+
+        return processus.date_cloture
+
+    def get_date_reprise_recrutement(
+        self,
+        processus,
+    ):
+        desistements = reversed(
+            self.obtenir_desistements(
+                processus
+            )
+        )
+
+        for desistement in desistements:
+            if (
+                desistement.relancer_recrutement
+                and desistement
+                .date_reprise_recrutement
+            ):
+                return (
+                    desistement
+                    .date_reprise_recrutement
+                )
+
+        return None
+
+    def get_date_cloture_apres_desistement(
+        self,
+        processus,
+    ):
+        desistements = reversed(
+            self.obtenir_desistements(
+                processus
+            )
+        )
+
+        for desistement in desistements:
+            if (
+                desistement.relancer_recrutement
+                and desistement
+                .date_nouvelle_cloture
+            ):
+                return (
+                    desistement
+                    .date_nouvelle_cloture
+                )
+
+        return None
 
     def get_nombre_candidats(
         self,
         processus,
     ):
         return processus.candidats.count()
+
+    def get_fiche_transparence(
+        self,
+        processus,
+    ):
+        fiche = (
+            processus.fiches_transparence
+            .order_by("-date_upload", "-id")
+            .first()
+        )
+
+        if not fiche:
+            return None
+
+        return FicheTransparenceSerializer(
+            fiche,
+            context=self.context,
+        ).data
 
     def get_nombre_candidats_retenus(
         self,
@@ -2581,6 +3120,17 @@ class ProcessusRecrutementSerializer(
         return processus.candidats.filter(
             statut__in=statuts
         ).count()
+
+    def get_commentaire_blocage_par_nom(self, processus):
+        profil = processus.commentaire_blocage_par
+
+        if not profil:
+            return ""
+
+        return (
+            getattr(profil, "nom_complet", "")
+            or getattr(profil, "username", "")
+        )
 
     def get_cloture_par_nom(self, processus):
         profil = processus.cloture_par

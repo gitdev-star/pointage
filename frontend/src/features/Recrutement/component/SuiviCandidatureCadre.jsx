@@ -1,6 +1,7 @@
 import React, {
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -16,6 +17,7 @@ import {
   UserPlus,
   Users,
   CalendarCheck2,
+  Download,
   X,
 } from "lucide-react";
 
@@ -159,6 +161,130 @@ function StatutCadre({ statut }) {
   );
 }
 
+// Choix des rédacteurs du compte rendu parmi les profils RH :
+// le demandeur est proposé par défaut.
+function ChoixRedacteurs({
+  possibles,
+  selection,
+  demandeurId,
+  onChange,
+}) {
+  const [recherche, setRecherche] =
+    useState("");
+
+  const choisis = selection
+    .map((id) =>
+      possibles.find((p) => p.id === id)
+    )
+    .filter(Boolean);
+
+  const terme = recherche
+    .trim()
+    .toLowerCase();
+
+  const suggestions = terme
+    ? possibles
+        .filter(
+          (p) =>
+            !selection.includes(p.id) &&
+            [p.nom, p.username, p.email]
+              .join(" ")
+              .toLowerCase()
+              .includes(terme)
+        )
+        .slice(0, 8)
+    : [];
+
+  return (
+    <div>
+      {choisis.length > 0 && (
+        <div className="mb-2 flex flex-wrap gap-2">
+          {choisis.map((p) => (
+            <span
+              key={p.id}
+              className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-white px-3 py-1 text-xs text-slate-700"
+            >
+              <strong>{p.nom}</strong>
+              <span className="text-slate-500">
+                {p.email}
+              </span>
+              {p.id === demandeurId && (
+                <span className="rounded-full bg-violet-100 px-2 text-violet-700">
+                  demandeur
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onChange(
+                    selection.filter(
+                      (id) => id !== p.id
+                    )
+                  )
+                }
+                className="rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-red-600"
+                title="Retirer"
+              >
+                <X size={13} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="relative">
+        <input
+          type="text"
+          value={recherche}
+          onChange={(event) =>
+            setRecherche(event.target.value)
+          }
+          placeholder="Ajouter un rédacteur : nom, login ou email…"
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+        />
+
+        {suggestions.length > 0 && (
+          <ul className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+            {suggestions.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange([
+                      ...selection,
+                      p.id,
+                    ]);
+                    setRecherche("");
+                  }}
+                  className="flex w-full flex-col px-3 py-2 text-left text-sm hover:bg-violet-50"
+                >
+                  <span className="font-medium text-slate-800">
+                    {p.nom}
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    {p.email || p.username}
+                    {p.fonction
+                      ? ` · ${p.fonction}`
+                      : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {terme && suggestions.length === 0 && (
+          <p className="mt-1 text-xs text-slate-500">
+            Aucun utilisateur trouvé. Seules les
+            personnes ayant un compte dans
+            l’application peuvent être choisies.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function SuiviCandidatCadre({
   recrutement,
   onOuvrirCompteRendu,
@@ -176,6 +302,22 @@ export default function SuiviCandidatCadre({
   const [datesEntretien, setDatesEntretien] =
     useState({});
 
+  // Rédacteurs du compte rendu, choisis à la planification
+  // (identifiants des profils RH, par candidat)
+  const [redacteursEntretien, setRedacteursEntretien] =
+    useState({});
+
+  const [redacteursPossibles, setRedacteursPossibles] =
+    useState([]);
+
+  // CV choisi à la planification (par candidat) ; la clé
+  // vide le champ fichier après un envoi réussi.
+  const [cvsEntretien, setCvsEntretien] =
+    useState({});
+
+  const [cleChampCv, setCleChampCv] =
+    useState(0);
+
   const [recherche, setRecherche] =
     useState("");
 
@@ -190,6 +332,19 @@ export default function SuiviCandidatCadre({
 
   const [message, setMessage] =
     useState("");
+
+  // Les messages sont en haut de la liste : on y ramène
+  // l'écran, sinon on ne les voit pas en bas d'une fiche.
+  const zoneMessages = useRef(null);
+
+  useEffect(() => {
+    if (message || erreur) {
+      zoneMessages.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }
+  }, [message, erreur]);
 
   const [
     candidatEntretienAConfirmer,
@@ -261,6 +416,24 @@ const fermerConfirmationEntretien =
             {}
           )
       );
+
+      // Rédacteurs déjà choisis, sinon le demandeur par défaut
+      setRedacteursEntretien(
+        Object.fromEntries(
+          (resultat.candidats || []).map(
+            (candidat) => [
+              candidat.id,
+              candidat.redacteurs_compte_rendu
+                ?.length
+                ? candidat.redacteurs_compte_rendu
+                : [
+                    candidat.demandeur_profil_id,
+                  ].filter(Boolean),
+            ]
+          )
+        )
+      );
+
     } catch (error) {
       setErreur(
         recrutementApi.extraireErreur(
@@ -275,6 +448,13 @@ const fermerConfirmationEntretien =
   useEffect(() => {
     chargerCandidats();
   }, [recrutement.id]);
+
+  useEffect(() => {
+    recrutementApi
+      .obtenirRedacteursPossibles()
+      .then(setRedacteursPossibles)
+      .catch(() => setRedacteursPossibles([]));
+  }, []);
 
   const candidatsFiltres =
     useMemo(() => {
@@ -433,6 +613,26 @@ const nombreRetenus =
       return;
     }
 
+    const redacteurs =
+      redacteursEntretien[candidat.id] || [];
+
+    // Facultatifs si l'entretien a déjà eu lieu
+    if (redacteurs.length === 0 && new Date(date) > new Date()) {
+      setErreur(
+        "Choisissez au moins un rédacteur : il recevra la demande de compte rendu."
+      );
+      return;
+    }
+
+
+    // CV obligatoire, sauf s'il a déjà été joint
+    if (!cvsEntretien[candidat.id] && !candidat.cv_nom) {
+      setErreur(
+        "Joignez le CV du candidat (PDF ou Word)."
+      );
+      return;
+    }
+
     setActionEnCours(
       `planifier-${candidat.id}`
     );
@@ -440,14 +640,69 @@ const nombreRetenus =
     setMessage("");
 
     try {
-      await recrutementApi
+      const resultat = await recrutementApi
         .planifierEntretienCadre(
           candidat.id,
-          new Date(date).toISOString()
+          new Date(date).toISOString(),
+          redacteurs,
+          cvsEntretien[candidat.id] || null
+        );
+
+      // Le serveur précise si l'invitation Outlook est partie
+      setMessage(
+        resultat?.message
+          || "L’entretien a été planifié."
+      );
+
+      setCvsEntretien((precedent) => {
+        const suite = { ...precedent };
+        delete suite[candidat.id];
+        return suite;
+      });
+      setCleChampCv((cle) => cle + 1);
+
+      await chargerCandidats();
+    } catch (error) {
+      setErreur(
+        recrutementApi.extraireErreur(
+          error
+        )
+      );
+    } finally {
+      setActionEnCours(null);
+    }
+  };
+
+  // Rédacteurs changés sans reprogrammer l'entretien
+  const enregistrerRedacteurs = async (
+    candidat
+  ) => {
+    const redacteurs =
+      redacteursEntretien[candidat.id] || [];
+
+    if (redacteurs.length === 0) {
+      setErreur(
+        "Choisissez au moins un rédacteur."
+      );
+      return;
+    }
+
+    setActionEnCours(
+      `redacteurs-${candidat.id}`
+    );
+    setErreur("");
+    setMessage("");
+
+    try {
+      const resultat = await recrutementApi
+        .modifierRedacteursCompteRendu(
+          candidat.id,
+          redacteurs
         );
 
       setMessage(
-        "L’entretien a été planifié."
+        resultat?.message
+          || "Les rédacteurs ont été enregistrés."
       );
 
       await chargerCandidats();
@@ -567,17 +822,23 @@ const candidatModifie =
         </div>
       </section>
 
-      {message && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
-          {message}
-        </div>
-      )}
+      <div
+        ref={zoneMessages}
+        hidden={!message && !erreur}
+        className="scroll-mt-24 space-y-4"
+      >
+        {message && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
+            {message}
+          </div>
+        )}
 
-      {erreur && (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-          {erreur}
-        </div>
-      )}
+        {erreur && (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {erreur}
+          </div>
+        )}
+      </div>
 
       {afficherFormulaire && (
         <section className="rounded-xl border border-blue-200 bg-blue-50/40 p-5">
@@ -758,26 +1019,155 @@ const candidatModifie =
                       Date et heure de l’entretien
                     </label>
 
-                    <div className="flex flex-col gap-3 sm:flex-row">
-                      <input
-                        type="datetime-local"
-                        value={
-                          datesEntretien[
-                            candidat.id
-                          ] || ""
+                     <input
+                      type="datetime-local"
+                      value={
+                        datesEntretien[
+                          candidat.id
+                        ] || ""
+                      }
+                      onChange={(event) =>
+                        setDatesEntretien(
+                          (precedent) => ({
+                            ...precedent,
+                            [candidat.id]:
+                              event.target
+                                .value,
+                          })
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                    />
+
+                    <label className="mb-1.5 mt-3 block text-sm font-medium text-slate-700">
+                      Rédacteurs du compte rendu
+                    </label>
+
+                    <ChoixRedacteurs
+                      possibles={
+                        redacteursPossibles
+                      }
+                      selection={
+                        redacteursEntretien[
+                          candidat.id
+                        ] || []
+                      }
+                      demandeurId={
+                        candidat.demandeur_profil_id
+                      }
+                      onChange={(selection) =>
+                        setRedacteursEntretien(
+                          (precedent) => ({
+                            ...precedent,
+                            [candidat.id]:
+                              selection,
+                          })
+                        )
+                      }
+                    />
+
+                    {!candidat.redacteurs_compte_rendu
+                      ?.length &&
+                      candidat
+                        .emails_participants_entretien
+                        ?.length > 0 && (
+                        <p className="mt-1 text-xs text-amber-700">
+                          Emails saisis auparavant :{" "}
+                          {candidat.emails_participants_entretien.join(
+                            ", "
+                          )}
+                        </p>
+                      )}
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      Les rédacteurs peuvent rédiger, valider et envoyer
+                      au DRH le compte rendu de ce candidat, même sans accès
+                      au module Recrutement. Une heure après l’entretien, ils
+                      reçoivent la demande de compte rendu avec un lien
+                      direct, puis une relance 30 minutes plus tard s’il
+                      n’est pas encore fait. Facultatif si la date est déjà
+                      passée.
+                    </p>
+
+                    <label className="mb-1.5 mt-3 block text-sm font-medium text-slate-700">
+                      CV du candidat *
+                    </label>
+
+                    {candidat.cv_nom && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          recrutementApi
+                            .telechargerCvCandidat(
+                              candidat.id,
+                              candidat.cv_nom
+                            )
+                            .catch((error) =>
+                              setErreur(
+                                recrutementApi.extraireErreur(
+                                  error
+                                )
+                              )
+                            )
                         }
-                        onChange={(event) =>
-                          setDatesEntretien(
-                            (precedent) => ({
-                              ...precedent,
-                              [candidat.id]:
-                                event.target
-                                  .value,
-                            })
-                          )
-                        }
-                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
-                      />
+                        className="mb-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-violet-300 bg-violet-50 px-3 py-1.5 text-sm font-medium text-violet-700 hover:bg-violet-100"
+                      >
+                        <Download size={15} />
+                        <span className="truncate">
+                          {candidat.cv_nom}
+                        </span>
+                      </button>
+                    )}
+
+                    <input
+                      key={`cv-${candidat.id}-${cleChampCv}`}
+                      type="file"
+                      accept=".pdf,.doc,.docx"
+                      onChange={(event) => {
+                        const fichier =
+                          event.target.files?.[0] || null;
+
+                        setCvsEntretien(
+                          (precedent) => ({
+                            ...precedent,
+                            [candidat.id]: fichier,
+                          })
+                        );
+                      }}
+                      className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm file:font-medium file:text-slate-700 hover:file:bg-slate-200"
+                    />
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      PDF ou Word, 10 Mo au plus. Il est joint à l’invitation
+                      Outlook et au mail de compte rendu, et les rédacteurs
+                      peuvent le télécharger depuis le compte rendu.
+                      {candidat.cv_nom
+                        ? " Un nouveau fichier remplace le CV actuel."
+                        : " Obligatoire pour planifier l’entretien."}
+                    </p>
+
+                    <div className="mt-3 flex flex-col justify-end gap-2 sm:flex-row">
+                      {/* Changer les rédacteurs sans toucher à la date
+                          ni au CV (et sans renvoyer l'invitation à tous) */}
+                      {candidat.statut ===
+                        "ENTRETIEN_PLANIFIE" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            enregistrerRedacteurs(
+                              candidat
+                            )
+                          }
+                          disabled={
+                            actionEnCours ===
+                            `redacteurs-${candidat.id}`
+                          }
+                          className="inline-flex items-center justify-center gap-2 rounded-lg border border-violet-300 bg-white px-4 py-2.5 text-sm font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-60"
+                        >
+                          <Users size={16} />
+                          Enregistrer les rédacteurs
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -832,6 +1222,80 @@ const candidatModifie =
                   </div>
                 )}
 
+                {/* Entretien réalisé : on peut encore ajouter ou
+                    changer les rédacteurs tant que le compte rendu
+                    n'est pas envoyé */}
+                {[
+                  "ENTRETIEN_REALISE",
+                  "COMPTE_RENDU_BROUILLON",
+                ].includes(
+                  candidat.statut
+                ) && (
+                  <div className="mt-5 rounded-lg border border-violet-200 bg-violet-50 p-4">
+                    <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                      Rédacteurs du compte rendu
+                    </label>
+
+                    {!candidat.redacteurs_compte_rendu
+                      ?.length && (
+                      <p className="mb-2 text-xs text-amber-700">
+                        Aucun rédacteur enregistré pour ce candidat.
+                        {candidat
+                          .emails_participants_entretien
+                          ?.length > 0 &&
+                          ` Emails saisis auparavant : ${candidat.emails_participants_entretien.join(", ")}.`}
+                      </p>
+                    )}
+
+                    <ChoixRedacteurs
+                      possibles={
+                        redacteursPossibles
+                      }
+                      selection={
+                        redacteursEntretien[
+                          candidat.id
+                        ] || []
+                      }
+                      demandeurId={
+                        candidat.demandeur_profil_id
+                      }
+                      onChange={(selection) =>
+                        setRedacteursEntretien(
+                          (precedent) => ({
+                            ...precedent,
+                            [candidat.id]:
+                              selection,
+                          })
+                        )
+                      }
+                    />
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      Les nouveaux rédacteurs reçoivent le lien du compte
+                      rendu par mail s'il a déjà été demandé.
+                    </p>
+
+                    <div className="mt-3 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          enregistrerRedacteurs(
+                            candidat
+                          )
+                        }
+                        disabled={
+                          actionEnCours ===
+                          `redacteurs-${candidat.id}`
+                        }
+                        className="inline-flex items-center justify-center gap-2 rounded-lg border border-violet-300 bg-white px-4 py-2.5 text-sm font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-60"
+                      >
+                        <Users size={16} />
+                        Enregistrer les rédacteurs
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {[
                   "ENTRETIEN_REALISE",
                   "COMPTE_RENDU_BROUILLON",
@@ -857,6 +1321,7 @@ const candidatModifie =
                 )}
 
                 {[
+                  "COMPTE_RENDU_ENVOYE",
                   "RETENU",
                   "NON_RETENU",
                   "EMBAUCHE",
@@ -866,6 +1331,19 @@ const candidatModifie =
                   <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
                     Le compte rendu a été
                     finalisé et envoyé au DRH.
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOuvrirCompteRendu?.(
+                          candidat
+                        )
+                      }
+                      className="mt-3 flex items-center gap-2 rounded-lg border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-700 hover:bg-violet-50"
+                    >
+                      <FileText size={17} />
+                      Voir le compte rendu
+                    </button>
                   </div>
                 )}
               </article>
@@ -905,7 +1383,7 @@ const candidatModifie =
       }
       onClick={() =>
         onComplete?.({
-          etape: 3,
+          etape: 2,
 
           suiviCandidatures: {
             candidats,

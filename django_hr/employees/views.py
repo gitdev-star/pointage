@@ -4,13 +4,18 @@
 
 import csv
 import io
+import os
 import re
 import requests
 from rest_framework import viewsets, filters, status
+from rest_framework.decorators import action as badge_action
+from rest_framework.response import Response as BadgeResponse
 from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import IsAuthenticated
+from accounts.permissions import require_perm
 from django_filters.rest_framework import DjangoFilterBackend
 from datetime import date
 from django.utils import timezone
@@ -263,6 +268,91 @@ def _parse_row(row, row_num):
         "classification_name":   classification_val,
     }, None
 
+def _device_only_fallback(raw):
+    """ID absent de RH : on supprime quand meme des pointeuses (prestataires)."""
+    stripped = (raw or "").strip().lstrip("0")
+    if not stripped.isdigit():
+        return None
+    dev_id = int(stripped)
+    blocking = (
+        Employee.objects.filter(device_user_id=dev_id)
+        .exclude(status=Employee.Status.TERMINATED)
+        .first()
+    )
+    if blocking:
+        return Response(
+            {
+                "employee_id": raw,
+                "found": True,
+                "detail": f"Refuse : cet ID pointeuse appartient a l'employe RH "
+                          f"{blocking.employee_id} (statut {blocking.status}). "
+                          f"Saisissez son matricule.",
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    summary = _summarize_device_result(_delete_on_devices(dev_id))
+    return Response({
+        "employee_id": raw,
+        "found": True,
+        "hors_rh": True,
+        "already_terminated": False,
+        "status_updated": False,
+        "device_deleted": summary["deleted"],
+        "device_partial": summary["partial"],
+        "device_ok_count": summary["ok_count"],
+        "device_failed": summary["failed"],
+        "device_detail": summary["detail"],
+    })
+
+
+def _find_employee(raw):
+    """Exact match first, then padded/unpadded variants of the matricule."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    emp = Employee.objects.filter(employee_id=raw).first()
+    if emp:
+        return emp
+    stripped = raw.lstrip("0")
+    if not stripped:
+        return None
+    candidates = [c for c in (stripped, stripped.zfill(6)) if c != raw]
+    return Employee.objects.filter(employee_id__in=candidates).first()
+
+
+def _delete_on_devices(device_user_id):
+    """Same call the signal makes, for employees that are already TERMINATED."""
+    try:
+        resp = requests.delete(
+            f"{ATTENDANCE_SERVICE_URL}/devices/users/{device_user_id}",
+            headers={"X-Service-Key": os.getenv("SERVICE_INTERNAL_KEY")},
+            timeout=60,
+        )
+        return {"ok": resp.status_code == 200, "detail": resp.json()}
+    except Exception as e:
+        return {"ok": False, "detail": str(e)}
+
+
+def _summarize_device_result(device_result):
+    """Compute the real outcome from the per-device results."""
+    empty = {"deleted": False, "partial": False, "ok_count": 0, "failed": {}, "detail": None}
+    if not device_result:
+        return empty
+    detail = device_result.get("detail")
+    results = detail.get("results") if isinstance(detail, dict) else None
+    if not isinstance(results, dict):
+        return {**empty, "detail": detail}
+    failed = {ip: v for ip, v in results.items() if v != "deleted"}
+    ok_count = len(results) - len(failed)
+    return {
+        "deleted": bool(device_result.get("ok")) and ok_count > 0,
+        "partial": bool(failed) and ok_count > 0,
+        "ok_count": ok_count,
+        "failed": failed,
+        "detail": detail,
+    }
+
+
 class AuditedModelViewSet(viewsets.ModelViewSet):
     """ModelViewSet qui journalise automatiquement CREATE / UPDATE / DELETE
     dans AuditLog, sur le même principe que EmployeeViewSet."""
@@ -358,6 +448,60 @@ class DepartmentViewSet(AuditedModelViewSet):
         return Response(EmployeeListSerializer(emps, many=True).data)
 
 
+# ── Embauches sur une période (filtre, récapitulatif par site, export) ────────
+STATUTS_FR = {"ACTIVE": "Actif", "INACTIVE": "Inactif", "ON_LEAVE": "En congé", "TERMINATED": "Parti"}
+CONTRATS_FR = {"CDI": "CDI", "CDD": "CDD", "INTERN": "Stage", "PART": "Temps partiel", "SEASONAL": "Saisonnier"}
+
+
+def _lire_periode_embauche(request):
+    """Dates « embauche_du » / « embauche_au » (AAAA-MM-JJ), chacune facultative."""
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+
+    periode = {}
+    for cle in ("embauche_du", "embauche_au"):
+        valeur = (request.query_params.get(cle) or "").strip()
+        if valeur:
+            try:
+                periode[cle] = date.fromisoformat(valeur)
+            except ValueError:
+                raise DRFValidationError({cle: "Date invalide (format attendu : AAAA-MM-JJ)."})
+    if len(periode) == 2 and periode["embauche_du"] > periode["embauche_au"]:
+        raise DRFValidationError({"embauche_au": "La date de fin doit être après la date de début."})
+    return periode.get("embauche_du"), periode.get("embauche_au")
+
+
+def _embauches_par_site(employes):
+    """Regroupe les employés par site, sites triés par nom, personnes par date d'embauche."""
+    sites = {}
+    for emp in employes:
+        nom_site = emp.factory.name if emp.factory else "Sans site"
+        site = sites.setdefault(nom_site, {"site": nom_site, "nombre": 0, "employes": []})
+        site["nombre"] += 1
+        site["employes"].append({
+            "id": emp.id,
+            "matricule": emp.employee_id,
+            "nom": emp.last_name or "",
+            "prenom": emp.first_name or "",
+            "poste": emp.job_title.name if emp.job_title else "",
+            "departement": emp.department.name if emp.department else "",
+            "date_embauche": emp.hire_date.isoformat() if emp.hire_date else None,
+            "contrat": CONTRATS_FR.get(emp.contract_type, emp.contract_type or ""),
+            "statut": STATUTS_FR.get(emp.status, emp.status or ""),
+            "date_depart": emp.termination_date.isoformat() if emp.termination_date else None,
+        })
+    resultat = sorted(sites.values(), key=lambda s: (s["site"] == "Sans site", s["site"].lower()))
+    for site in resultat:
+        site["employes"].sort(key=lambda e: (e["date_embauche"] or "", e["nom"].lower()))
+    return resultat
+
+
+def _exiger_perm_compte_bancaire(request):
+    """Seules les personnes autorisées modifient le compte bancaire d'un employé existant."""
+    profile = get_hr_profile(request)
+    if not (profile and profile.has_perm("employees_bank_write")):
+        raise PermissionDenied("Vous n'avez pas le droit de modifier le compte bancaire.")
+
+    
 class EmployeeViewSet(viewsets.ModelViewSet):
     queryset = (
         Employee.objects
@@ -371,26 +515,74 @@ class EmployeeViewSet(viewsets.ModelViewSet):
             "factory__id", "factory__name",
             "department__id", "department__name",
             "classification__id_classification", "classification__classe",
+            "compte_bancaire",
+
         )
     )
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["factory", "department", "status", "contract_type"]
+    @badge_action(detail=False, methods=["get"], url_path="badge-map")
+    def badge_map(self, request):
+        """Read-only. Splits punch IDs into ACTIVE / ACTIVE matched by matricule / not active."""
+        active, active_fallback, inactive = set(), set(), set()
+        active_total = 0
+        rows = Employee.objects.values_list("employee_id", "device_user_id", "status")
+        for emp_id, dev_id, st in rows.iterator():
+            is_active = (st == "ACTIVE")
+            if is_active:
+                active_total += 1
+            if dev_id is not None:
+                (active if is_active else inactive).add(dev_id)
+            elif is_active:
+                s = str(emp_id or "").strip()
+                if s.isdigit():
+                    active_fallback.add(int(s))
+        active_fallback -= active
+        inactive -= (active | active_fallback)
+        people = [
+            {
+                "employee_id": emp_id,
+                "badge": dev_id,
+                "name": f"{(last or '').strip()} {(first or '').strip()}".strip(),
+                "factory": fac,
+                "department": dep,
+                "section": sec,
+            }
+            for emp_id, dev_id, last, first, fac, dep, sec in Employee.objects.filter(status="ACTIVE")
+            .values_list("employee_id", "device_user_id", "last_name", "first_name",
+                         "factory__name", "department__name", "section__name").iterator()
+        ]
+        return BadgeResponse({
+            "active_total": active_total,
+            "active": sorted(active),
+            "active_fallback": sorted(active_fallback),
+            "inactive": sorted(inactive),
+            "active_people": people,
+        })
+
+    filterset_fields = ["factory", "department", "status", "contract_type", "compte_bancaire"]    
     search_fields = ["first_name", "last_name", "employee_id", "email", "job_title__name", "cin", "cnaps", "matricule_paie"]
     ordering_fields = ["last_name", "hire_date", "employee_id"]
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
 
     @action(detail=False, methods=["post"], url_path="debauche-one",
             permission_classes=[IsAuthenticated])
     def debauche_one(self, request):
         """
-        Body : { "employee_id": "1210" }  (matricule)
+        Body : { "employee_id": "1210" }  (matricule, padded or not)
         Passe l'employe a TERMINATED - le signal existant se charge
         de la suppression sur les pointeuses et de l'email si motif_depart.
+        Si l'employe est deja TERMINATED, le signal ne se declenche pas :
+        on balaie alors les pointeuses directement.
         """
         emp_id = str(request.data.get("employee_id", "")).strip()
         if not emp_id:
             return Response({"detail": "employee_id requis."}, status=status.HTTP_400_BAD_REQUEST)
 
-        employee = Employee.objects.filter(employee_id=emp_id).first()
+        employee = _find_employee(emp_id)
+        if not employee:
+            fallback = _device_only_fallback(emp_id)
+            if fallback is not None:
+                return fallback
         if not employee:
             return Response(
                 {"employee_id": emp_id, "found": False, "detail": "Employe introuvable."},
@@ -400,12 +592,20 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         already_terminated = employee.status == Employee.Status.TERMINATED
 
         before = snapshot(employee)
-        employee.status = Employee.Status.TERMINATED
-        if not employee.termination_date:
-            employee.termination_date = timezone.now().date()
-        employee.save()  # declenche le signal (suppression pointeuses)
 
-        device_result = getattr(employee, "_device_delete_result", None)
+        if already_terminated:
+            if employee.device_user_id:
+                device_result = _delete_on_devices(employee.device_user_id)
+            else:
+                device_result = {"ok": False, "detail": "no device_user_id on record"}
+        else:
+            employee.status = Employee.Status.TERMINATED
+            if not employee.termination_date:
+                employee.termination_date = timezone.now().date()
+            employee.save()  # declenche le signal (suppression pointeuses)
+            device_result = getattr(employee, "_device_delete_result", None)
+
+        summary = _summarize_device_result(device_result)
 
         if not already_terminated:
             try:
@@ -418,12 +618,73 @@ class EmployeeViewSet(viewsets.ModelViewSet):
 
         return Response({
             "employee_id": emp_id,
+            "matched_employee_id": employee.employee_id,
             "found": True,
             "already_terminated": already_terminated,
             "status_updated": True,
-            "device_deleted": bool(device_result and device_result.get("ok")),
-            "device_detail": device_result.get("detail") if device_result else None,
+            "device_deleted": summary["deleted"],
+            "device_partial": summary["partial"],
+            "device_ok_count": summary["ok_count"],
+            "device_failed": summary["failed"],
+            "device_detail": summary["detail"],
         })
+
+    @action(detail=False, methods=["post"], url_path="debauche-device-only",
+            permission_classes=[IsAuthenticated])
+    def debauche_device_only(self, request):
+        """
+        Prestataires / IDs presents sur les pointeuses mais absents de RH.
+        Body : { "device_user_id": "4757" }  (zeros de tete ignores)
+        Refuse si l'ID correspond a un employe RH non TERMINATED.
+        """
+        from django.db.models import Q
+
+        raw = str(request.data.get("device_user_id") or request.data.get("employee_id") or "").strip()
+        stripped = raw.lstrip("0")
+        if not stripped.isdigit():
+            return Response(
+                {"employee_id": raw, "found": False, "detail": "ID pointeuse invalide (chiffres uniquement)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        dev_id = int(stripped)
+
+        blocking = (
+            Employee.objects
+            .filter(Q(device_user_id=dev_id) | Q(employee_id__in=[stripped, stripped.zfill(6)]))
+            .exclude(status=Employee.Status.TERMINATED)
+            .first()
+        )
+        if blocking:
+            return Response(
+                {
+                    "employee_id": raw,
+                    "found": True,
+                    "detail": f"Refuse : cet ID correspond a l'employe RH {blocking.employee_id} "
+                              f"(statut {blocking.status}). Utilisez la debauche normale.",
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        device_result = _delete_on_devices(dev_id)
+        summary = _summarize_device_result(device_result)
+        return Response({
+            "employee_id": raw,
+            "found": True,
+            "hors_rh": True,
+            "already_terminated": False,
+            "status_updated": False,
+            "device_deleted": summary["deleted"],
+            "device_partial": summary["partial"],
+            "device_ok_count": summary["ok_count"],
+            "device_failed": summary["failed"],
+            "device_detail": summary["detail"],
+        })
+
+    def destroy(self, request, *args, **kwargs):
+        raise MethodNotAllowed(
+            "DELETE",
+            detail="Un employé ne peut pas être supprimé. Utilisez le statut (Terminated/Inactive) à la place."
+        )
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -454,6 +715,17 @@ class EmployeeViewSet(viewsets.ModelViewSet):
                 hire_date__month=target_month,
             )
 
+        # Période d'embauche (page Employés)
+        embauche_du, embauche_au = _lire_periode_embauche(self.request)
+        if embauche_du:
+            qs = qs.filter(hire_date__gte=embauche_du)
+        if embauche_au:
+            qs = qs.filter(hire_date__lte=embauche_au)
+
+        # Filtre facultatif « Personnes parties : exclues »
+        if self.request.query_params.get("exclure_partis") in ("1", "true"):
+            qs = qs.exclude(status=Employee.Status.TERMINATED)
+
         # ── Annotation audit log : toujours appliquée, indépendamment des filtres ci-dessus ──
         latest_log = AuditLog.objects.filter(
             model_name="employee",
@@ -466,6 +738,106 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         )
 
         return qs
+
+    def _embauches_de_la_periode(self):
+        """Employés embauchés sur la période demandée (les deux dates sont
+        obligatoires), avec les autres filtres de la liste. Les personnes
+        parties depuis sont comprises, sauf avec « exclure_partis » ou si un
+        statut est choisi."""
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        embauche_du, embauche_au = _lire_periode_embauche(self.request)
+        if not (embauche_du and embauche_au):
+            raise DRFValidationError({"detail": "Choisissez une date de début et une date de fin."})
+        employes = self.filter_queryset(self.get_queryset()).select_related(
+            "factory", "department", "job_title"
+        )
+        return embauche_du, embauche_au, _embauches_par_site(employes)
+
+    @action(detail=False, methods=["get"], url_path="embauches-periode")
+    def embauches_periode(self, request):
+        embauche_du, embauche_au, sites = self._embauches_de_la_periode()
+        return Response({
+            "embauche_du": embauche_du.isoformat(),
+            "embauche_au": embauche_au.isoformat(),
+            "total": sum(site["nombre"] for site in sites),
+            "partis": sum(1 for site in sites for e in site["employes"] if e["statut"] == "Parti"),
+            "sites": sites,
+        })
+
+    @action(detail=False, methods=["get"], url_path="embauches-periode-excel")
+    def embauches_periode_excel(self, request):
+        from django.http import HttpResponse
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+
+        embauche_du, embauche_au, sites = self._embauches_de_la_periode()
+        periode = f"du {embauche_du:%d/%m/%Y} au {embauche_au:%d/%m/%Y}"
+        gras = Font(bold=True)
+        entete = PatternFill("solid", fgColor="DDEBF7")
+
+        classeur = Workbook()
+        recap = classeur.active
+        recap.title = "Récapitulatif"
+        recap.append([f"Embauches {periode}"])
+        recap["A1"].font = Font(bold=True, size=13)
+        recap.append([])
+        recap.append(["Site", "Nombre d'embauches"])
+        for cellule in recap[3]:
+            cellule.font, cellule.fill = gras, entete
+        for site in sites:
+            recap.append([site["site"], site["nombre"]])
+        recap.append(["Total", sum(site["nombre"] for site in sites)])
+        for cellule in recap[recap.max_row]:
+            cellule.font = gras
+        recap.column_dimensions["A"].width = 35
+        recap.column_dimensions["B"].width = 22
+
+        colonnes = [
+            ("Matricule", "matricule", 14), ("Nom", "nom", 22), ("Prénom", "prenom", 22),
+            ("Poste", "poste", 30), ("Département", "departement", 24),
+            ("Date d'embauche", "date_embauche", 16), ("Contrat", "contrat", 14),
+            ("Statut", "statut", 12), ("Date de départ", "date_depart", 16),
+        ]
+        noms_utilises = set()
+        for site in sites:
+            # Nom d'onglet Excel : 31 caractères maximum, sans / \ ? * [ ] :
+            nom = re.sub(r"[\\/?*\[\]:]", "-", site["site"])[:31] or "Site"
+            base, numero = nom, 2
+            while nom.lower() in noms_utilises:
+                nom = f"{base[:28]} ({numero})"
+                numero += 1
+            noms_utilises.add(nom.lower())
+
+            feuille = classeur.create_sheet(nom)
+            feuille.append([f"{site['site']} : {site['nombre']} embauche(s) {periode}"])
+            feuille["A1"].font = Font(bold=True, size=12)
+            feuille.append([])
+            feuille.append([titre for titre, _, _ in colonnes])
+            for cellule in feuille[3]:
+                cellule.font, cellule.fill = gras, entete
+                cellule.alignment = Alignment(horizontal="center")
+            for employe in site["employes"]:
+                ligne = []
+                for _, cle, _ in colonnes:
+                    valeur = employe[cle]
+                    if cle in ("date_embauche", "date_depart") and valeur:
+                        valeur = date.fromisoformat(valeur).strftime("%d/%m/%Y")
+                    ligne.append(valeur or "")
+                feuille.append(ligne)
+            for index, (_, _, largeur) in enumerate(colonnes, start=1):
+                feuille.column_dimensions[feuille.cell(row=3, column=index).column_letter].width = largeur
+            feuille.freeze_panes = "A4"
+
+        contenu = io.BytesIO()
+        classeur.save(contenu)
+        reponse = HttpResponse(
+            contenu.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        nom_fichier = f"embauches_{embauche_du:%Y%m%d}_{embauche_au:%Y%m%d}.xlsx"
+        reponse["Content-Disposition"] = f'attachment; filename="{nom_fichier}"'
+        return reponse
 
     def get_serializer_class(self):
         if self.action == "list":
@@ -483,6 +855,9 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         log_action(self.request, serializer.instance, "CREATE")
 
     def perform_update(self, serializer):
+        new_compte = serializer.validated_data.get("compte_bancaire", serializer.instance.compte_bancaire)
+        if new_compte != serializer.instance.compte_bancaire:
+            _exiger_perm_compte_bancaire(self.request)
         old_status = serializer.instance.status
         old_data = snapshot(serializer.instance)
 
@@ -514,6 +889,30 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         super().perform_destroy(instance)
 
         
+
+    @action(detail=True, methods=["patch"], url_path="compte-bancaire")
+    def compte_bancaire(self, request, pk=None):
+        """
+        Body : { "compte_bancaire": "RIB" | "OUVERTURE" }
+        Modification depuis la colonne « Compte bancaire » de la liste.
+        """
+        _exiger_perm_compte_bancaire(request)
+        valeur = request.data.get("compte_bancaire")
+        if valeur not in Employee.CompteBancaire.values:
+            return Response(
+                {"compte_bancaire": "Valeur attendue : RIB ou OUVERTURE."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        employee = Employee.objects.get(pk=self.get_object().pk)
+        if employee.compte_bancaire != valeur:
+            ancien = employee.compte_bancaire
+            employee.compte_bancaire = valeur
+            employee.save(update_fields=["compte_bancaire", "updated_at"])
+            log_action(request, employee, "UPDATE",
+                       {"compte_bancaire": {"old": ancien, "new": valeur}})
+        return Response({"id": employee.id, "compte_bancaire": employee.compte_bancaire})
+
+
 
     @action(detail=False, methods=["get"], url_path="by-device/(?P<device_user_id>[0-9]+)")
     def by_device(self, request, device_user_id=None):
@@ -627,6 +1026,14 @@ class EmployeeViewSet(viewsets.ModelViewSet):
                 results.append({"row": row_num, "employee_id": employee_id, "status": "error", "detail": error})
                 errors += 1
                 continue
+
+            # Default the badge number to the employee_id when it is numeric and free
+            if payload["device_user_id"] is None:
+                raw_emp = str(payload["employee_id"]).strip()
+                if raw_emp.isdigit() and len(raw_emp) <= 9:
+                    cand = int(raw_emp)
+                    if cand not in existing_device_ids and cand not in seen_device_ids:
+                        payload["device_user_id"] = cand
 
             if payload["employee_id"] in existing_ids:
                 results.append({"row": row_num, "employee_id": employee_id, "status": "skipped", "detail": "Employee with this ID already exists."})
@@ -895,11 +1302,10 @@ def employee_export(request):
     if sexe:
         qs = qs.filter(sexe__iregex=r"^f[eé]minin$") if sexe.upper() == "F" else qs.filter(sexe__icontains="masc")
     if search:
-        from django.db.models import Q
-        qs = qs.filter(
-            Q(first_name__icontains=search) | Q(last_name__icontains=search) |
-            Q(employee_id__icontains=search) | Q(cin__icontains=search)
-        )
+        # Même recherche que la liste des employés (EmployeeViewSet) :
+        # mots séparés, poste, email, CNAPS et matricule paie inclus.
+        qs = filters.SearchFilter().filter_queryset(request, qs, EmployeeViewSet)
+
 
     data = EmployeeDetailSerializer(qs, many=True).data
     return Response({"count": len(data), "results": data})
@@ -914,8 +1320,15 @@ class ClassificationViewSet(AuditedModelViewSet):
     def get_queryset(self):
         return with_last_action(super().get_queryset(), "classification")
 
+    def get_permissions(self):
+        perm = ("classification_read"
+                if self.request.method in ("GET", "HEAD", "OPTIONS")
+                else "classification_write")
+        return [require_perm(perm)()]
+
 
 @api_view(["GET"])
+@permission_classes([require_perm("classification_read")])
 def cached_classifications(request):
     data = cache.get("classifications_list")
     if not data:
@@ -944,9 +1357,18 @@ class TransportListViewSet(viewsets.ModelViewSet):
         transport_list = serializer.save()
         return Response(TransportListSerializer(transport_list).data, status=status.HTTP_201_CREATED)
     
+
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 class CantineListViewSet(viewsets.ModelViewSet):
     queryset = CantineList.objects.prefetch_related("items", "items__employee").all()
     serializer_class = CantineListSerializer
+    # TODO: no permission_classes set — add require_perm("<your_cantine_permission_code>")
+    # once you confirm the actual permission code name used elsewhere in HRProfile.
 
     @action(detail=False, methods=["get"], url_path="today")
     def today(self, request):
@@ -955,10 +1377,12 @@ class CantineListViewSet(viewsets.ModelViewSet):
             cantine_date=today,
             defaults={"created_by": getattr(request.user, "username", None)},
         )
-        if created:
+        # Retry population if it was never successfully populated,
+        # not just on first creation — fixes "stuck empty forever" bug.
+        if created or not cantine_list.items.exists():
             self._auto_populate(cantine_list, today)
         return Response(CantineListSerializer(cantine_list).data)
-    
+
     def get_queryset(self):
         qs = super().get_queryset()
         date_param = self.request.query_params.get("date")
@@ -975,36 +1399,39 @@ class CantineListViewSet(viewsets.ModelViewSet):
                     "date_to": target_date.isoformat(),
                     "limit": 50000,
                 },
-                timeout=5,
+                timeout=15,  # was 5s — too tight for a 50k-row query
             )
             resp.raise_for_status()
             present_rows = resp.json()
-        except Exception as e:
-            print(f"[CANTINE] Impossible de récupérer les présences: {e}")
-            return
 
-        arrival_by_user = {row["user_id"]: row.get("arrival") for row in present_rows}
-        device_ids = list(arrival_by_user.keys())
+            arrival_by_user = {row["user_id"]: row.get("arrival") for row in present_rows}
+            device_ids = list(arrival_by_user.keys())
 
-        employees = (
-            Employee.objects
-            .annotate(employee_id_int=Cast("employee_id", output_field=IntegerField()))
-            .filter(employee_id_int__in=device_ids, status="ACTIVE")
-            .exclude(classification__classe="HC")
-            .select_related("classification", "factory")
-        )
-        items = [
-            CantineListItem(
-                cantine_list=cantine_list,
-                employee=emp,
-                matricule=emp.employee_id,
-                nom=emp.last_name or "",
-                prenom=emp.first_name or "",
-                arrival=arrival_by_user.get(emp.employee_id_int),
+            employees = (
+                Employee.objects
+                .filter(employee_id__regex=r'^\d+$')  # excludes non-numeric matricules like "MEXP19" before Cast runs
+                .annotate(employee_id_int=Cast("employee_id", output_field=IntegerField()))
+                .filter(employee_id_int__in=device_ids, status="ACTIVE")
+                .exclude(classification__classe="HC")
+                .select_related("classification", "factory")
             )
-            for emp in employees
-        ]
-        CantineListItem.objects.bulk_create(items, ignore_conflicts=True)
+            items = [
+                CantineListItem(
+                    cantine_list=cantine_list,
+                    employee=emp,
+                    matricule=emp.employee_id,
+                    nom=emp.last_name or "",
+                    prenom=emp.first_name or "",
+                    arrival=arrival_by_user.get(emp.employee_id_int),
+                )
+                for emp in employees
+            ]
+            CantineListItem.objects.bulk_create(items, ignore_conflicts=True)
+
+        except Exception:
+            # logger.exception captures the full traceback; if Sentry's Django
+            # logging integration is active, this will also surface in GlitchTip.
+            logger.exception(f"[CANTINE] Échec de la génération de la liste pour {target_date}")
 
     @action(detail=True, methods=["post"], url_path="add-item")
     def add_item(self, request, pk=None):

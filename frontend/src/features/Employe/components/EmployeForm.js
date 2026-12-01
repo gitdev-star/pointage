@@ -1,4 +1,4 @@
-  import React, { useEffect } from "react";
+  import React, { useEffect, useState } from "react";
   import {
     Dialog,
     DialogTitle,
@@ -18,14 +18,27 @@
   } from "@mui/material";
   import FormHelperText from "@mui/material/FormHelperText";
   import PhotoCameraIcon from "@mui/icons-material/PhotoCamera";
+  import CameraAltIcon from "@mui/icons-material/CameraAlt";
+  import WebcamCaptureDialog from "./WebcamCaptureDialog";
+  import PhotoViewerDialog from "./PhotoViewerDialog";
   import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
   import BadgeOutlinedIcon from "@mui/icons-material/BadgeOutlined";
   import ContactMailOutlinedIcon from "@mui/icons-material/ContactMailOutlined";
   import BusinessOutlinedIcon from "@mui/icons-material/BusinessOutlined";
 
-  import { STATUS_LABELS, SEXE_OPTIONS, CONTRACT_LABELS } from "../constants/Employe.constant";
+  import { STATUS_LABELS, SEXE_OPTIONS, CONTRACT_LABELS, COMPTE_BANCAIRE_LABELS } from "../constants/Employe.constant";
 
   /* ── Helpers ─────────────────────────────────────────── */
+
+// Libellé avec astérisque rouge pour les champs obligatoires
+function RequiredLabel({ text }) {
+  return (
+    <>
+      {text}{" "}
+      <Box component="span" sx={{ color: "error.main" }}>*</Box>
+    </>
+  );
+}
 
   function Row({ children, cols }) {
     return (
@@ -118,6 +131,15 @@
       setPhotoPreview(null);
     };
 
+    const [cameraOpen, setCameraOpen] = useState(false);
+    const [viewerOpen, setViewerOpen] = useState(false);
+
+    const handleCameraCapture = (file) => {
+      if (photoPreview?.startsWith("blob:")) URL.revokeObjectURL(photoPreview);
+      setPhotoFile(file);
+      setPhotoPreview(URL.createObjectURL(file));
+    };
+
     const initials = (formData.first_name?.[0] ?? "") + (formData.last_name?.[0] ?? "");
     return (
       <Dialog
@@ -143,6 +165,26 @@
 
         <DialogContent sx={{ px: 3, pt: 3, pb: 1 }}>
 
+          <WebcamCaptureDialog
+            open={cameraOpen}
+            onClose={() => setCameraOpen(false)}
+            onCapture={handleCameraCapture}
+            fileName={`employee_${formData.employee_id || "new"}.jpg`}
+          />
+
+          <PhotoViewerDialog
+            open={viewerOpen}
+            onClose={() => setViewerOpen(false)}
+            src={photoPreview}
+            title={`${formData.last_name || ""} ${formData.first_name || ""}`.trim() || "Photo"}
+            initials={initials}
+            canEdit
+            note="La photo sera enregistrée avec l'employé (bouton Enregistrer)."
+            onFileSelected={handleCameraCapture}
+            onRemove={handleRemovePhoto}
+            fileName={`employee_${formData.employee_id || "new"}.jpg`}
+          />
+
           {/* Photo */}
           <Box
             display="flex"
@@ -159,6 +201,9 @@
           >
             <Avatar
               src={photoPreview}
+              onClick={() => setViewerOpen(true)}
+              style={{ cursor: "pointer" }}
+              title="Voir la photo"
               sx={{
                 width: 64,
                 height: 64,
@@ -190,6 +235,15 @@
                 >
                   {photoPreview ? "Changer" : "Ajouter"}
                   <input type="file" hidden accept="image/*" onChange={handlePhotoChange}/>
+                </Button>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  onClick={() => setCameraOpen(true)}
+                  startIcon={<CameraAltIcon sx={{ fontSize: "14px !important" }} />}
+                  sx={{ textTransform: "none", borderRadius: "8px", fontSize: "0.78rem", py: 0.5 }}
+                >
+                  Prendre une photo
                 </Button>
                 {photoPreview && (
                   <IconButton onClick={handleRemovePhoto} color="error" size="small">
@@ -230,7 +284,7 @@
               />
               <TextField
                 {...sm}
-                label="Prénom *"
+                label="Prénom"
                 value={formData.first_name || ""}
                 onChange={(e) => handleFormChange("first_name", e.target.value)}
                 error={!!formErrors.first_name}
@@ -240,7 +294,7 @@
               />
               <TextField
                 {...sm}
-                label="Nom *"
+                label={<RequiredLabel text="Nom" />}
                 value={formData.last_name || ""}
                 onChange={(e) => handleFormChange("last_name", e.target.value)}
                 error={!!formErrors.last_name}
@@ -250,11 +304,11 @@
               />
             </Row>
             <Row>
-              <FormControl {...sm}>
-                <InputLabel>Sexe</InputLabel>
+              <FormControl {...sm} error={!!formErrors.sexe}>
+                <InputLabel>{<RequiredLabel text="Sexe" />}</InputLabel>
                 <Select
                   value={formData.sexe || ""}
-                  label="Sexe"
+                  label={<RequiredLabel text="Sexe" />}
                   onChange={(e) => handleFormChange("sexe", e.target.value)}
                   sx={inputSx}
                 >
@@ -263,30 +317,37 @@
                     <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>
                   ))}
                 </Select>
+                {formErrors.sexe && <FormHelperText>{formErrors.sexe}</FormHelperText>}
               </FormControl>
               <TextField
                 {...sm}
-                label="Date de naissance"
+                label={<RequiredLabel text="Date de naissance" />}
                 type="date"
                 InputLabelProps={{ shrink: true }}
                 value={formData.birth_date || ""}
                 onChange={(e) => handleFormChange("birth_date", e.target.value)}
                 InputProps={{ sx: inputSx }}
+                error={!!formErrors.birth_date}
+                helperText={formErrors.birth_date}
                 required
               />
               <TextField
                 {...sm}
-                label="Lieu de naissance"
+                label={<RequiredLabel text="Lieu de naissance" />}
                 value={formData.birth_place || ""}
                 onChange={(e) => handleFormChange("birth_place", e.target.value)}
+                error={!!formErrors.birth_place}
+                helperText={formErrors.birth_place}
                 InputProps={{ sx: inputSx }}
               />
               <TextField
                 {...sm}
-                label="Nombre d'enfants"
+                label={<RequiredLabel text="Nombre d'enfants" />}
                 type="number"
                 value={formData.nbre_enfants || ""}
                 onChange={(e) => handleFormChange("nbre_enfants", e.target.value)}
+                error={!!formErrors.nbre_enfants}
+                helperText={formErrors.nbre_enfants}
                 InputProps={{ sx: inputSx }}
               />
             </Row>
@@ -306,25 +367,28 @@
               />
               <TextField
                 {...sm}
-                label="Téléphone"
+                label={<RequiredLabel text="Téléphone" />}
                 value={formData.phone || ""}
                 onChange={(e) => handleFormChange("phone", e.target.value)}
+                error={!!formErrors.phone}
+                helperText={formErrors.phone}
                 InputProps={{ sx: inputSx }}
               />
-            </Row>
-            <TextField
-              {...sm}
-              label="Adresse complète"
-              multiline
-              rows={2}
-              value={formData.address || ""}
-              onChange={(e) => handleFormChange("address", e.target.value)}
-              InputProps={{ sx: inputSx }}
-              required
-            />
+              </Row>
               <TextField
                 {...sm}
-                label="CIN"
+                label={<RequiredLabel text="Adresse complète" />}
+                multiline
+                rows={2}
+                value={formData.address || ""}
+                onChange={(e) => handleFormChange("address", e.target.value)}
+                error={!!formErrors.address}
+                helperText={formErrors.address}
+                InputProps={{ sx: inputSx }}
+              />
+              <TextField
+                {...sm}
+                label={<RequiredLabel text="CIN" />}
                 value={formData.cin || ""}
                 onChange={(e) => handleFormChange("cin", e.target.value)}
                 InputProps={{ sx: inputSx }}
@@ -335,7 +399,7 @@
               <Row cols="1fr 1fr">
                 <TextField
                   {...sm}
-                  label="Date de délivrance CIN"
+                  label={<RequiredLabel text="Date de délivrance CIN"/>}
                   type="date"
                   InputLabelProps={{ shrink: true }}
                   value={formData.cin_date || ""}
@@ -346,7 +410,7 @@
                 />
                 <TextField
                   {...sm}
-                  label="Lieu de délivrance CIN"
+                  label={<RequiredLabel text="Lieu de délivrance CIN" />}
                   value={formData.cin_place || ""}
                   onChange={(e) => handleFormChange("cin_place", e.target.value)}
                   error={!!formErrors.cin_place}
@@ -362,7 +426,7 @@
         <Section icon={<BusinessOutlinedIcon fontSize="inherit" />} label="Organisation & Emploi">
             <Row>
               <FormControl {...sm}>
-                <InputLabel>Usine *</InputLabel>
+                <InputLabel>{<RequiredLabel text="Site" />}</InputLabel>
                 <Select
                   value={formData.factory || ""}
                   label="Usine *"
@@ -381,7 +445,7 @@
                 <InputLabel>Département *</InputLabel>
                 <Select
                   value={formData.department || ""}
-                  label="Département *"
+                  label="Département"
                   onChange={(e) => handleFormChange("department", e.target.value)}
                   sx={inputSx}
                 >
@@ -417,7 +481,7 @@
                 InputProps={{ sx: inputSx }}
               /> */}
   <FormControl {...sm} required>
-    <InputLabel>Poste *</InputLabel>
+    <InputLabel>{<RequiredLabel text="Poste" />}</InputLabel>
     <Select
       value={formData.job_title || ""}
       label="Poste *"
@@ -433,7 +497,7 @@
     )}
   </FormControl>
             <FormControl {...sm}>
-              <InputLabel>Classification</InputLabel>
+              <InputLabel>{<RequiredLabel text="Classification" />}</InputLabel>
               
               <Select
                 value={formData.classification || ""}
@@ -472,7 +536,7 @@
                 <InputLabel>Type de contrat</InputLabel>
                 <Select
                   value={formData.contract_type || ""}
-                  label="Type de contrat"
+                  label={<RequiredLabel text="Type de contrat" />}
                   onChange={(e) => handleFormChange("contract_type", e.target.value)}
                   sx={inputSx}
                 >
@@ -499,11 +563,13 @@
           />
           <TextField
             {...sm}
-            label="Date d'embauche"
+            label={<RequiredLabel text="Date d'embauche" />}
             type="date"
             InputLabelProps={{ shrink: true }}
             value={formData.hire_date || ""}
             onChange={(e) => handleFormChange("hire_date", e.target.value)}
+            error={!!formErrors.hire_date}
+  helperText={formErrors.hire_date}
             InputProps={{ sx: inputSx }}
             required
           />
@@ -521,6 +587,29 @@
             </Select>
           </FormControl>
       </Row>
+
+      {/* Compte bancaire : choisi à l'ajout, modifié ensuite depuis la liste des employés */}
+{modalMode === "add" && (
+  <Row cols="1fr 2fr">
+    <FormControl {...sm} error={!!formErrors.compte_bancaire}>
+      <InputLabel>Compte bancaire</InputLabel>
+      <Select
+        value={formData.compte_bancaire || ""}
+        label={<RequiredLabel text="Compte bancaire" />}
+        onChange={(e) => handleFormChange("compte_bancaire", e.target.value)}
+        sx={inputSx}
+      >
+        {Object.entries(COMPTE_BANCAIRE_LABELS).map(([k, v]) => (
+          <MenuItem key={k} value={k}>{v}</MenuItem>
+        ))}
+      </Select>
+      {formErrors.compte_bancaire && <FormHelperText>{formErrors.compte_bancaire}</FormHelperText>}
+    </FormControl>
+    <Box />
+  </Row>
+)}
+
+
 
 {/* Champs affichés uniquement si l'employé est marqué "Parti" */}
 {formData.status === "TERMINATED" && (

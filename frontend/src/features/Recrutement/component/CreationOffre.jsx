@@ -755,8 +755,8 @@ export default function EtapeCreationOffre({
         </section>
       )}
 
-      {mode && (
-        <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-3">
+        {mode && (
           <button
             type="submit"
             disabled={
@@ -790,11 +790,11 @@ export default function EtapeCreationOffre({
             {isSubmitting
               ? "Enregistrement..."
               : mode === "NOUVELLE"
-                ? "Téléverser et continuer"
-                : "Sélectionner et continuer"}
+                ? "Téléverser l’offre"
+                : "Sélectionner l’offre"}
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </form>
   );
 }

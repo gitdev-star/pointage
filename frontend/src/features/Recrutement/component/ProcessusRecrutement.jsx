@@ -9,20 +9,48 @@ import {
   AlertCircle,
   BriefcaseBusiness,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   CirclePlay,
   Clock3,
   Loader2,
+  MessageSquarePlus,
+  PauseCircle,
+  Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
+  X,
 } from "lucide-react";
 
 import recrutementApi from "../../../api/recrutementApi";
 
-const NOMBRE_ETAPES = 6;
+const NOMBRE_ETAPES = 4;
+const TAILLES_PAGE = [20, 50, 100];
 
 const STATUS_CONFIG = {
+  PAS_COMMENCE: {
+    label: "Pas commencé",
+    className: "border-blue-200 bg-blue-50 text-blue-700",
+    icon: CirclePlay,
+  },
+  EN_PAUSE: {
+    label: "En pause",
+    className: "border-orange-200 bg-orange-50 text-orange-700",
+    icon: PauseCircle,
+  },
+  CLOTURE: {
+    label: "Clôturé",
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    icon: CheckCircle2,
+  },
+  RELANCE_DESISTEMENT: {
+    label: "Relancé suite à un désistement",
+    className: "border-violet-200 bg-violet-50 text-violet-700",
+    icon: RotateCcw,
+  },
   A_DEMARRER: {
-    label: "À démarrer",
+    label: "A démarrer",
     className:
       "border-blue-200 bg-blue-50 text-blue-700",
     icon: CirclePlay,
@@ -44,12 +72,12 @@ const STATUS_CONFIG = {
 };
 
 function formatDate(value) {
-  if (!value) return "—";
+  if (!value) return "-";
 
   const date = new Date(value);
 
   if (Number.isNaN(date.getTime())) {
-    return "—";
+    return "-";
   }
 
   return new Intl.DateTimeFormat("fr-FR", {
@@ -57,6 +85,22 @@ function formatDate(value) {
     month: "2-digit",
     year: "numeric",
   }).format(date);
+}
+
+// Jour local au format AAAA-MM-JJ (comparaison avec les champs date).
+function jourLocal(value) {
+  if (!value) return "";
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
+  const mois = String(date.getMonth() + 1).padStart(2, "0");
+  const jour = String(date.getDate()).padStart(2, "0");
+
+  return `${date.getFullYear()}-${mois}-${jour}`;
 }
 
 function obtenirNombreTotal(demande) {
@@ -113,7 +157,7 @@ function obtenirTypesContrats(demande) {
 
   return contratsActifs.length > 0
     ? contratsActifs.join(", ")
-    : "—";
+    : "-";
 }
 
 function obtenirEtapesTerminees(processus) {
@@ -121,11 +165,11 @@ function obtenirEtapesTerminees(processus) {
     return processus.etapes_terminees.length;
   }
 
-  if (processus.statut === "A_DEMARRER") {
+  if (processus.statut === "PAS_COMMENCE") {
     return 0;
   }
 
-  if (processus.statut === "TERMINE") {
+  if (["CLOTURE", "TERMINE"].includes(processus.statut)) {
     return NOMBRE_ETAPES;
   }
 
@@ -165,12 +209,6 @@ function normaliserProcessus(processus) {
     0
   );
 
-  const estCadre =
-    String(
-      demande.type_recrutement ||
-        processus.type_recrutement ||
-        "OUVRIER"
-    ).toUpperCase() === "CADRE";
 
   return {
     id: processus.id,
@@ -190,6 +228,11 @@ function normaliserProcessus(processus) {
       demande.departement_nom ||
       processus.departement_nom ||
       "Non renseigné",
+
+    site:
+      demande.factory_nom ||
+      processus.factory_nom ||
+      "",
 
     nombreARecruter:
       nombreDemande,
@@ -229,16 +272,45 @@ function normaliserProcessus(processus) {
       processus.date_creation ||
       processus.created_at,
 
+    dateDemande:
+      processus.date_demande ||
+      demande.date_creation ||
+      null,
+
+    dateClotureInitiale:
+      processus.date_cloture_initiale ||
+      null,
+
+    dateRepriseRecrutement:
+      processus.date_reprise_recrutement ||
+      null,
+
+    dateClotureApresDesistement:
+      processus
+        .date_cloture_apres_desistement ||
+      null,
+
     etapesTerminees,
 
-    nombreEtapes: estCadre ? 5 : NOMBRE_ETAPES,
+    nombreEtapes: NOMBRE_ETAPES,
+
+    commentaireBlocage:
+      processus.commentaire_blocage || "",
+
+    commentaireBlocageDate:
+      processus.commentaire_blocage_date ||
+      null,
+
+    commentaireBlocageParNom:
+      processus.commentaire_blocage_par_nom ||
+      "",
 
     statut:
       processus.statut ||
       (etapesTerminees === 0
-        ? "A_DEMARRER"
-        : etapesTerminees >= (estCadre ? 5 : NOMBRE_ETAPES)
-          ? "TERMINE"
+        ? "PAS_COMMENCE"
+        : etapesTerminees >= NOMBRE_ETAPES
+          ? "CLOTURE"
           : "EN_COURS"),
   };
 }
@@ -312,85 +384,325 @@ function Progression({
   );
 }
 
+// Dernière colonne : commentaire de blocage. Le clic ne doit pas ouvrir
+// le processus (la ligne entière est cliquable).
+function CelluleCommentaire({ item, onModifier }) {
+  const arreter = (event) => event.stopPropagation();
+
+  return (
+    <div
+      className="flex min-w-[260px] max-w-[340px] items-start gap-2"
+      onClick={arreter}
+      onKeyDown={arreter}
+    >
+      {item.commentaireBlocage ? (
+        <div className="flex-1">
+          <p
+            className="line-clamp-3 whitespace-pre-line text-sm text-slate-800"
+            title={item.commentaireBlocage}
+          >
+            {item.commentaireBlocage}
+          </p>
+
+          <p className="mt-1 text-xs text-slate-400">
+            {[
+              item.commentaireBlocageParNom,
+              item.commentaireBlocageDate
+                ? `le ${formatDate(item.commentaireBlocageDate)}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </p>
+        </div>
+      ) : (
+        <span className="flex-1 text-sm text-slate-400">—</span>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onModifier(item)}
+        title={
+          item.commentaireBlocage
+            ? "Modifier le commentaire"
+            : "Ajouter un commentaire de blocage"
+        }
+        className="shrink-0 rounded-md border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+      >
+        {item.commentaireBlocage ? (
+          <Pencil size={14} />
+        ) : (
+          <MessageSquarePlus size={14} />
+        )}
+      </button>
+    </div>
+  );
+}
+
+function FenetreCommentaire({
+  edition,
+  onChange,
+  onFermer,
+  onEnregistrer,
+  enregistrement,
+  erreur,
+}) {
+  if (!edition) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      onClick={onFermer}
+    >
+      <div
+        className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-slate-900">
+              Commentaire de blocage
+            </h2>
+            <p className="text-sm text-slate-500">
+              {edition.reference} · {edition.poste}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onFermer}
+            aria-label="Fermer"
+            className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <textarea
+          value={edition.texte}
+          onChange={(event) => onChange(event.target.value)}
+          rows={5}
+          maxLength={2000}
+          autoFocus
+          placeholder="Ce qui bloque le recrutement (ex. : pas de candidat retenu, attente de validation du budget...)"
+          className="w-full rounded-lg border border-slate-300 p-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+        />
+
+        <p className="mt-1 text-xs text-slate-400">
+          Laissez vide et enregistrez pour effacer le commentaire.
+        </p>
+
+        {erreur && (
+          <p className="mt-2 text-sm text-red-600">{erreur}</p>
+        )}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onFermer}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            Annuler
+          </button>
+
+          <button
+            type="button"
+            onClick={onEnregistrer}
+            disabled={enregistrement}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+          >
+            {enregistrement && (
+              <Loader2 size={15} className="animate-spin" />
+            )}
+            Enregistrer
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Colonnes d'identification figées à gauche sur grand écran, pour
+// savoir de quel recrutement il s'agit jusqu'à la colonne « Statut ».
+const FIGEE = "lg:sticky lg:z-10";
+const COLONNES_FIGEES = {
+  reference: `${FIGEE} lg:left-0 lg:w-[150px] lg:min-w-[150px]`,
+  poste: `${FIGEE} lg:left-[150px] lg:w-[200px] lg:min-w-[200px]`,
+  departement: `${FIGEE} lg:left-[350px] lg:w-[160px] lg:min-w-[160px]`,
+  contrat: `${FIGEE} lg:left-[510px] lg:w-[120px] lg:min-w-[120px]`,
+  site: `${FIGEE} lg:left-[630px] lg:w-[120px] lg:min-w-[120px] lg:border-r lg:border-slate-200`,
+};
+const FOND_TETE = "bg-slate-100";
+const FOND_LIGNE = "bg-white group-hover:bg-slate-50";
+
 export default function ProcessusRecrutement() {
   const navigate = useNavigate();
 
   const [processus, setProcessus] = useState([]);
   const [recherche, setRecherche] = useState("");
   const [statut, setStatut] = useState("TOUS");
+  const [site, setSite] = useState("TOUS");
+  const [dateDebut, setDateDebut] = useState("");
+  const [dateFin, setDateFin] = useState("");
+  const [page, setPage] = useState(1);
+  const [taillePage, setTaillePage] = useState(TAILLES_PAGE[0]);
+
 
   const [chargement, setChargement] =
     useState(true);
 
   const [erreur, setErreur] = useState("");
 
-  const chargerProcessus = useCallback(async () => {
-    setChargement(true);
-    setErreur("");
+  // Commentaire de blocage en cours de modification
+  const [edition, setEdition] = useState(null);
+  const [enregistrementCommentaire, setEnregistrementCommentaire] =
+    useState(false);
+  const [erreurCommentaire, setErreurCommentaire] = useState("");
+
+  const ouvrirCommentaire = (item) => {
+    setErreurCommentaire("");
+    setEdition({
+      id: item.id,
+      reference: item.reference,
+      poste: item.poste,
+      texte: item.commentaireBlocage,
+    });
+  };
+
+  const enregistrerCommentaire = async () => {
+    setEnregistrementCommentaire(true);
+    setErreurCommentaire("");
 
     try {
       const resultat =
-        await recrutementApi.obtenirProcessus();
+        await recrutementApi.enregistrerCommentaireBlocage(
+          edition.id,
+          edition.texte
+        );
 
-      const liste = Array.isArray(resultat)
-        ? resultat
-        : resultat?.processus || [];
-
-      setProcessus(
-        liste.map(normaliserProcessus)
+      setProcessus((liste) =>
+        liste.map((item) =>
+          item.id === edition.id
+            ? normaliserProcessus(resultat)
+            : item
+        )
       );
+      setEdition(null);
     } catch (error) {
-      console.error(
-        "Erreur de chargement des processus :",
-        error
+      const data = error.response?.data;
+      setErreurCommentaire(
+        data?.commentaire_blocage ||
+          data?.detail ||
+          "Impossible d'enregistrer le commentaire."
       );
-
-      const messageBackend =
-        error.response?.data?.detail ||
-        error.response?.data?.message;
-
-      setErreur(
-        messageBackend ||
-          "Impossible de charger les processus de recrutement."
-      );
-
-      setProcessus([]);
     } finally {
-      setChargement(false);
+      setEnregistrementCommentaire(false);
     }
-  }, []);
+  };
 
-  useEffect(() => {
-    chargerProcessus();
-  }, [chargerProcessus]);
+const chargerProcessus = useCallback(async (
+  texteRecherche = ""
+) => {
+  setChargement(true);
+  setErreur("");
+
+  try {
+    const rechercheServeur = String(
+      texteRecherche
+    ).trim();
+
+    const resultat =
+      await recrutementApi.obtenirProcessus(
+        rechercheServeur
+          ? { search: rechercheServeur }
+          : {}
+      );
+
+    const liste = Array.isArray(resultat)
+      ? resultat
+      : resultat?.processus || [];
+
+    setProcessus(
+      liste.map(normaliserProcessus)
+    );
+  } catch (error) {
+    console.error(
+      "Erreur de chargement des processus :",
+      error
+    );
+
+    setErreur(
+      error.response?.data?.detail ||
+      error.response?.data?.message ||
+      "Impossible de charger les processus de recrutement."
+    );
+
+    setProcessus([]);
+  } finally {
+    setChargement(false);
+  }
+}, []);
+
+useEffect(() => {
+  const temporisateur = window.setTimeout(
+    () => {
+      chargerProcessus(recherche);
+    },
+    350
+  );
+
+  return () => {
+    window.clearTimeout(temporisateur);
+  };
+}, [chargerProcessus, recherche]);
 
   const processusFiltres = useMemo(() => {
-    const texte =
-      recherche.trim().toLowerCase();
-
     return processus.filter((item) => {
-      const correspondRecherche =
-        !texte ||
-        item.reference
-          .toLowerCase()
-          .includes(texte) ||
-        item.poste
-          .toLowerCase()
-          .includes(texte) ||
-        item.departement
-          .toLowerCase()
-          .includes(texte);
-
       const correspondStatut =
         statut === "TOUS" ||
         item.statut === statut;
 
-      return (
-        correspondRecherche &&
-        correspondStatut
-      );
+      const correspondSite =
+        site === "TOUS" ||
+        item.site === site;
+
+            // Filtre par date de demande (bornes incluses)
+      const jour = jourLocal(item.dateDemande);
+      const correspondDate =
+        (!dateDebut || (jour && jour >= dateDebut)) &&
+        (!dateFin || (jour && jour <= dateFin));
+
+      return correspondStatut && correspondSite && correspondDate;
     });
-  }, [processus, recherche, statut]);
+  }, [processus, statut, site, dateDebut, dateFin]);
+
+  const nombrePages = Math.max(
+    Math.ceil(processusFiltres.length / taillePage),
+    1
+  );
+  const pageCourante = Math.min(page, nombrePages);
+
+  const processusPage = useMemo(
+    () =>
+      processusFiltres.slice(
+        (pageCourante - 1) * taillePage,
+        pageCourante * taillePage
+      ),
+    [processusFiltres, pageCourante, taillePage]
+  );
+
+  // Retour à la première page quand les filtres changent
+  useEffect(() => {
+    setPage(1);
+  }, [recherche, statut, site, dateDebut, dateFin, taillePage]);
+
+
+  const sites = useMemo(
+    () =>
+      [...new Set(processus.map((item) => item.site).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, "fr")),
+    [processus]
+  );
 
   const ouvrirProcessus = (id) => {
     navigate(
@@ -442,7 +754,7 @@ export default function ProcessusRecrutement() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 sm:p-6 lg:p-8">
-      <div className="mx-auto max-w-7xl">
+      <div className="w-full">
         {/* En-tête */}
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-3">
@@ -464,7 +776,9 @@ export default function ProcessusRecrutement() {
 
           <button
             type="button"
-            onClick={chargerProcessus}
+            onClick={() =>
+              chargerProcessus(recherche)
+            }
             disabled={chargement}
             className="
               inline-flex items-center justify-center
@@ -503,7 +817,9 @@ export default function ProcessusRecrutement() {
 
               <button
                 type="button"
-                onClick={chargerProcessus}
+                onClick={() =>
+                  chargerProcessus(recherche)
+                }
                 className="mt-2 font-semibold underline"
               >
                 Réessayer
@@ -513,7 +829,7 @@ export default function ProcessusRecrutement() {
         )}
 
         {/* Filtres */}
-        <div className="mb-5 grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-[1fr_220px]">
+        <div className="mb-5 grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-[1fr_200px_180px_auto]">
           <div className="relative">
             <Search
               size={18}
@@ -527,7 +843,7 @@ export default function ProcessusRecrutement() {
                   event.target.value
                 )
               }
-              placeholder="Rechercher par poste, référence ou département..."
+              placeholder="Rechercher par candidat, poste, référence ou département..."
               className="
                 w-full rounded-lg border
                 border-slate-300 py-2.5
@@ -554,19 +870,93 @@ export default function ProcessusRecrutement() {
               Tous les statuts
             </option>
 
-            <option value="A_DEMARRER">
-              À démarrer
+            <option value="PAS_COMMENCE">Pas commencé</option>
+
+            <option value="PAS_COMMENCE_LEGACY" hidden>
+              A démarrer
             </option>
 
             <option value="EN_COURS">
               En cours
             </option>
 
+            <option value="EN_PAUSE">En pause</option>
+            <option value="CLOTURE">Clôturé</option>
+            <option value="RELANCE_DESISTEMENT">
+              Relancé suite à un désistement
+            </option>
+
             <option value="TERMINE">
               Terminés
             </option>
           </select>
+
+          <select
+            value={site}
+            onChange={(event) =>
+              setSite(event.target.value)
+            }
+            className="
+              rounded-lg border border-slate-300
+              bg-white px-3 py-2.5 text-sm
+              outline-none focus:border-blue-500
+              focus:ring-2 focus:ring-blue-100
+            "
+          >
+            <option value="TOUS">
+              Tous les sites
+            </option>
+
+                        {sites.map((nom) => (
+              <option key={nom} value={nom}>
+                {nom}
+              </option>
+            ))}
+          </select>
+
+          {/* Date de demande : du … au … */}
+          <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+            <label className="flex items-center gap-2">
+              Du
+              <input
+                type="date"
+                value={dateDebut}
+                max={dateFin || undefined}
+                onChange={(event) =>
+                  setDateDebut(event.target.value)
+                }
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              />
+            </label>
+
+            <label className="flex items-center gap-2">
+              au
+              <input
+                type="date"
+                value={dateFin}
+                min={dateDebut || undefined}
+                onChange={(event) =>
+                  setDateFin(event.target.value)
+                }
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              />
+            </label>
+
+            {(dateDebut || dateFin) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateDebut("");
+                  setDateFin("");
+                }}
+                className="text-xs font-semibold text-blue-700 hover:underline"
+              >
+                Effacer
+              </button>
+            )}
+          </div>
         </div>
+
 
         {/* Tableau */}
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -583,24 +973,29 @@ export default function ProcessusRecrutement() {
             </div>
           ) : (
             <>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1450px]">
-                  <thead className="bg-slate-100">
+              <div className="max-h-[70vh] overflow-auto">
+                <table className="w-full min-w-[2300px] [&_th:nth-child(9)]:hidden [&_td:nth-child(9)]:hidden">
+                  {/* En-tête figé en haut pendant le défilement vertical. */}
+                  <thead className="sticky top-0 z-20 bg-slate-100 shadow-[0_1px_0_0_#e2e8f0]">
                     <tr className="text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
-                      <th className="px-5 py-4">
+                      <th className={`px-5 py-4 ${FOND_TETE} ${COLONNES_FIGEES.reference}`}>
                         Référence
                       </th>
 
-                      <th className="px-5 py-4">
+                      <th className={`px-5 py-4 ${FOND_TETE} ${COLONNES_FIGEES.poste}`}>
                         Poste
                       </th>
 
-                      <th className="px-5 py-4">
+                      <th className={`px-5 py-4 ${FOND_TETE} ${COLONNES_FIGEES.departement}`}>
                         Département
                       </th>
 
-                      <th className="px-5 py-4">
+                      <th className={`px-5 py-4 ${FOND_TETE} ${COLONNES_FIGEES.contrat}`}>
                         Contrat
+                      </th>
+
+                      <th className={`px-5 py-4 ${FOND_TETE} ${COLONNES_FIGEES.site}`}>
+                        Site demandeur
                       </th>
 
                       <th className="px-5 py-4 text-center">
@@ -624,6 +1019,22 @@ export default function ProcessusRecrutement() {
                       </th>
 
                       <th className="px-5 py-4">
+                        Date de demande
+                      </th>
+
+                      <th className="px-5 py-4">
+                        Clôture initiale
+                      </th>
+
+                      <th className="px-5 py-4">
+                        Reprise
+                      </th>
+
+                      <th className="px-5 py-4">
+                        Clôture après reprise
+                      </th>
+
+                      <th className="px-5 py-4">
                         Progression
                       </th>
 
@@ -631,14 +1042,15 @@ export default function ProcessusRecrutement() {
                         Statut
                       </th>
 
-                      <th className="px-5 py-4 text-right">
-                        Action
+                      <th className="px-5 py-4">
+                        Commentaire de blocage
                       </th>
+
                     </tr>
                   </thead>
 
                   <tbody className="divide-y divide-slate-200">
-                    {processusFiltres.map(
+                    {processusPage.map(
                       (item) => {
                         const nombreDemande =
                           item.nombreDemande;
@@ -662,24 +1074,43 @@ export default function ProcessusRecrutement() {
                         return (
                         <tr
                           key={item.id}
-                          className="transition hover:bg-slate-50"
+                          onClick={() =>
+                            ouvrirProcessus(item.id)
+                          }
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" ||
+                              event.key === " "
+                            ) {
+                              event.preventDefault();
+                              ouvrirProcessus(item.id);
+                            }
+                          }}
+                          tabIndex={0}
+                          role="link"
+                          title={`Ouvrir le processus ${item.reference}`}
+                          className="group cursor-pointer transition hover:bg-slate-50 focus:bg-blue-50/60 focus:outline-none"
                         >
-                          <td className="whitespace-nowrap px-5 py-4 text-sm font-semibold text-blue-700">
+                          <td className={`whitespace-nowrap px-5 py-4 text-sm font-semibold text-blue-700 ${FOND_LIGNE} ${COLONNES_FIGEES.reference}`}>
                             {item.reference}
                           </td>
 
-                          <td className="px-5 py-4 text-sm font-semibold text-slate-900">
+                          <td className={`px-5 py-4 text-sm font-semibold text-slate-900 ${FOND_LIGNE} ${COLONNES_FIGEES.poste}`}>
                             {item.poste}
                           </td>
 
-                          <td className="px-5 py-4 text-sm text-slate-700">
+                          <td className={`px-5 py-4 text-sm text-slate-700 ${FOND_LIGNE} ${COLONNES_FIGEES.departement}`}>
                             {item.departement}
                           </td>
 
-                          <td className="px-5 py-4">
+                          <td className={`px-5 py-4 ${FOND_LIGNE} ${COLONNES_FIGEES.contrat}`}>
                             <span className="inline-flex rounded-md bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-700">
                               {item.typeContrat}
                             </span>
+                          </td>
+
+                          <td className={`whitespace-nowrap px-5 py-4 text-sm text-slate-700 ${FOND_LIGNE} ${COLONNES_FIGEES.site}`}>
+                            {item.site || "—"}
                           </td>
 
                           <td className="px-4 py-4 text-center">
@@ -724,6 +1155,31 @@ export default function ProcessusRecrutement() {
                             )}
                           </td>
 
+                          <td className="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
+                            {formatDate(
+                              item.dateDemande
+                            )}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
+                            {formatDate(
+                              item.dateClotureInitiale
+                            )}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
+                            {formatDate(
+                              item.dateRepriseRecrutement
+                            )}
+                          </td>
+
+                          <td className="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
+                            {formatDate(
+                              item
+                                .dateClotureApresDesistement
+                            )}
+                          </td>
+
                           <td className="px-5 py-4">
                             <Progression
                               terminees={
@@ -743,32 +1199,11 @@ export default function ProcessusRecrutement() {
                             />
                           </td>
 
-                          <td className="px-5 py-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                ouvrirProcessus(
-                                  item.id
-                                )
-                              }
-                              className="
-                                inline-flex items-center
-                                gap-2 rounded-lg
-                                bg-blue-600 px-4
-                                py-2.5 text-sm
-                                font-semibold text-white
-                                transition
-                                hover:bg-blue-700
-                              "
-                            >
-                              {item.statut ===
-                              "A_DEMARRER"
-                                ? "Commencer"
-                                : item.statut ===
-                                    "TERMINE"
-                                  ? "Consulter"
-                                  : "Continuer"}
-                            </button>
+                          <td className="px-5 py-4">
+                            <CelluleCommentaire
+                              item={item}
+                              onModifier={ouvrirCommentaire}
+                            />
                           </td>
                         </tr>
                         );
@@ -779,7 +1214,7 @@ export default function ProcessusRecrutement() {
                       0 && (
                       <tr>
                         <td
-                          colSpan={12}
+                          colSpan={17}
                           className="px-5 py-12 text-center text-sm text-slate-500"
                         >
                           Aucun processus de
@@ -791,14 +1226,71 @@ export default function ProcessusRecrutement() {
                 </table>
               </div>
 
-              <div className="border-t border-slate-200 bg-slate-50 px-5 py-3 text-sm text-slate-500">
-                {processusFiltres.length} processus
-                affiché(s)
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 text-sm text-slate-500">
+                <span>
+                  {processusFiltres.length === 0
+                    ? "0 processus"
+                    : `${(pageCourante - 1) * taillePage + 1}–${Math.min(pageCourante * taillePage, processusFiltres.length)} sur ${processusFiltres.length} processus`}
+                </span>
+
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2">
+                    Par page
+                    <select
+                      value={taillePage}
+                      onChange={(event) =>
+                        setTaillePage(Number(event.target.value))
+                      }
+                      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
+                    >
+                      {TAILLES_PAGE.map((taille) => (
+                        <option key={taille} value={taille}>
+                          {taille}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage(pageCourante - 1)}
+                    disabled={pageCourante <= 1}
+                    aria-label="Page précédente"
+                    className="rounded-md border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+
+                  <span>
+                    Page {pageCourante} / {nombrePages}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage(pageCourante + 1)}
+                    disabled={pageCourante >= nombrePages}
+                    aria-label="Page suivante"
+                    className="rounded-md border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </div>
               </div>
             </>
           )}
         </div>
       </div>
+
+      <FenetreCommentaire
+        edition={edition}
+        onChange={(texte) =>
+          setEdition((courant) => ({ ...courant, texte }))
+        }
+        onFermer={() => setEdition(null)}
+        onEnregistrer={enregistrerCommentaire}
+        enregistrement={enregistrementCommentaire}
+        erreur={erreurCommentaire}
+      />
     </div>
   );
 }

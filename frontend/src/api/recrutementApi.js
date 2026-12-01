@@ -10,6 +10,31 @@ function extraireListe(data) {
   return data?.results || [];
 }
 
+// Récupère toutes les pages d'une liste de l'API
+// (limitée à 20 lignes par défaut).
+async function chargerToutesLesPages(url, params = {}) {
+  const resultats = [];
+  let page = 1;
+  let pageSuivante = true;
+
+  while (pageSuivante) {
+    const response = await hrClient.get(
+      url,
+      { params: { page_size: 500, ...params, page } }
+    );
+
+    resultats.push(
+      ...extraireListe(response.data)
+    );
+
+    pageSuivante = Boolean(response.data?.next);
+    page += 1;
+  }
+
+  return resultats;
+}
+
+
 function extraireErreur(error) {
   const data = error.response?.data;
 
@@ -54,23 +79,35 @@ const recrutementApi = {
   // CANDIDATS
   // ===================================================
 
-  async obtenirCandidats(params = {}) {
-    const response = await hrClient.get(
-      "recruitment/candidats/",
-      { params }
-    );
+  async obtenirTableauDeBord({
+  annee,
+  trimestre,
+}) {
+  const response = await hrClient.get(
+    `${DEMANDES_URL}tableau-de-bord/`,
+    {
+      params: {
+        annee,
+        trimestre,
+      },
+    }
+  );
 
-    const candidats = extraireListe(
-      response.data
+  return response.data;
+},
+
+  async obtenirCandidats(params = {}) {
+    const candidats = await chargerToutesLesPages(
+      "recruitment/candidats/",
+      params
     );
 
     return {
       candidats,
-      count:
-        response.data?.count ??
-        candidats.length,
+      count: candidats.length,
     };
   },
+
 
   async creerCandidat({
     processusId,
@@ -198,6 +235,35 @@ const recrutementApi = {
     );
   },
 
+  // Étape 4 (ouvriers) : case « fiche de test reçue ».
+  async modifierFicheTestRecue(
+    candidatId,
+    recue
+  ) {
+    const response =
+      await hrClient.patch(
+        `recruitment/candidats/${candidatId}/`,
+        {
+          fiche_test_recue: Boolean(recue),
+        }
+      );
+
+    return response.data;
+  },
+
+  // Étape 4 (ouvriers) : une seule liste des dossiers
+  // à fournir pour tous les candidats reçus.
+  async genererListeDossiers(
+    processusId
+  ) {
+    const response =
+      await hrClient.post(
+        `recruitment/processus/${processusId}/generer-liste-dossiers/`
+      );
+
+    return response.data;
+  },
+
   async confirmerSuiviCandidatures({
     processusId,
     observations = "",
@@ -220,20 +286,64 @@ const recrutementApi = {
   // ENTRETIENS DES CADRES
   // ===================================================
 
+  // redacteurs : identifiants des profils RH qui rédigeront
+  // le compte rendu (ils reçoivent le mail et la relance)
+  // cv : fichier PDF/Word facultatif (sinon l'ancien CV est gardé)
   async planifierEntretienCadre(
     candidatId,
-    dateEntretienPrevue
+    dateEntretienPrevue,
+    redacteurs = [],
+    cv = null
   ) {
+    const donnees = new FormData();
+
+    donnees.append(
+      "date_entretien_prevue",
+      dateEntretienPrevue
+    );
+    // Liste envoyée en JSON : un FormData ne sait pas
+    // transmettre une liste vide.
+    donnees.append(
+      "redacteurs",
+      JSON.stringify(redacteurs)
+    );
+
+    if (cv) {
+      donnees.append("cv", cv);
+    }
+
     const response =
       await hrClient.post(
         `recruitment/candidats/${candidatId}/planifier-entretien/`,
-        {
-          date_entretien_prevue:
-            dateEntretienPrevue,
-        }
+        donnees
       );
 
     return response.data;
+  },
+
+  // Change les rédacteurs sans reprogrammer l'entretien
+  // (tant que le compte rendu n'est pas envoyé)
+  async modifierRedacteursCompteRendu(
+    candidatId,
+    redacteurs
+  ) {
+    const response =
+      await hrClient.post(
+        `recruitment/candidats/${candidatId}/redacteurs-compte-rendu/`,
+        { redacteurs }
+      );
+
+
+    return response.data;
+  },
+
+  // Profils RH pouvant être choisis comme rédacteurs
+  async obtenirRedacteursPossibles() {
+    const response = await hrClient.get(
+      "recruitment/candidats/redacteurs-possibles/"
+    );
+
+    return response.data || [];
   },
 
   async terminerEntretienCadre(
@@ -281,7 +391,6 @@ const recrutementApi = {
   },
 
   async enregistrerFicheTransparence({
-    ficheId = null,
     processusId,
     dateFiche,
     lieu,
@@ -321,16 +430,6 @@ const recrutementApi = {
         fichier,
         fichier.name
       );
-    }
-
-    if (ficheId) {
-      const response =
-        await hrClient.patch(
-          `recruitment/fiches-transparence/${ficheId}/`,
-          formData
-        );
-
-      return response.data;
     }
 
     if (!(fichier instanceof File)) {
@@ -395,10 +494,13 @@ const recrutementApi = {
       datePublication
     );
 
-    formData.append(
-      "date_limite_candidature",
-      dateLimiteCandidature
-    );
+    // Facultative : n'est plus demandée à l'écran.
+    if (dateLimiteCandidature) {
+      formData.append(
+        "date_limite_candidature",
+        dateLimiteCandidature
+      );
+    }
 
     formData.append(
       "lien_ou_reference",
@@ -505,8 +607,27 @@ const recrutementApi = {
     return response.data;
   },
 
+  // Liste des processus : commentaire de blocage (texte vide = effacer)
+  async enregistrerCommentaireBlocage(processusId, commentaire) {
+    const response = await hrClient.post(
+      `recruitment/processus/${processusId}/commentaire-blocage/`,
+      { commentaire_blocage: commentaire }
+    );
+
+    return response.data;
+  },
+
+  async changerStatutProcessus(processusId, statut, motifPause = "") {
+    const response = await hrClient.post(
+      `recruitment/processus/${processusId}/changer-statut/`,
+      { statut, motif_pause: motifPause }
+    );
+
+    return response.data;
+  },
+
   // ===================================================
-  // PROFIL ET RÉFÉRENTIELS
+  // PROFIL ET RÃ‰FÃ‰RENTIELS
   // ===================================================
 
   async obtenirMonProfil() {
@@ -695,23 +816,21 @@ async obtenirPostes(params = {}) {
   // PROCESSUS
   // ===================================================
 
+  // Récupère toutes les pages : la page Processus filtre et
+  // pagine elle-même la liste complète.
   async obtenirProcessus(params = {}) {
-    const response = await hrClient.get(
+    const processus = await chargerToutesLesPages(
       "recruitment/processus/",
-      { params }
-    );
-
-    const processus = extraireListe(
-      response.data
+      params
     );
 
     return {
       processus,
-      count:
-        response.data?.count ??
-        processus.length,
+      count: processus.length,
     };
   },
+
+
 
   async obtenirProcessusParId(id) {
     const response = await hrClient.get(
@@ -754,22 +873,17 @@ async obtenirPostes(params = {}) {
   async obtenirRetoursRH(
     params = {}
   ) {
-    const response = await hrClient.get(
+    const retours = await chargerToutesLesPages(
       "recruitment/retours-rh/",
-      { params }
-    );
-
-    const retours = extraireListe(
-      response.data
+      params
     );
 
     return {
       retours,
-      count:
-        response.data?.count ??
-        retours.length,
+      count: retours.length,
     };
   },
+
 
   async enregistrerRetourRH({
     retourId = null,
@@ -815,27 +929,20 @@ async obtenirPostes(params = {}) {
   async obtenirCandidatsRecus(
     processusId
   ) {
-    const response = await hrClient.get(
+    const candidats = await chargerToutesLesPages(
       "recruitment/candidats/",
       {
-        params: {
-          processus: processusId,
-          statut: "RECU",
-        },
+        processus: processusId,
+        statut: "RECU",
       }
-    );
-
-    const candidats = extraireListe(
-      response.data
     );
 
     return {
       candidats,
-      count:
-        response.data?.count ??
-        candidats.length,
+      count: candidats.length,
     };
   },
+
 
   // ===================================================
   // EMBAUCHES
@@ -844,17 +951,12 @@ async obtenirPostes(params = {}) {
   async obtenirCandidatsPourEmbauche(
     processusId
   ) {
-    const response = await hrClient.get(
-      "recruitment/candidats/",
-      {
-        params: {
-          processus: processusId,
-        },
-      }
-    );
+       const tousLesCandidats =
+      await chargerToutesLesPages(
+        "recruitment/candidats/",
+        { processus: processusId }
+      );
 
-    const tousLesCandidats =
-      extraireListe(response.data);
 
     const candidats =
       tousLesCandidats.filter(
@@ -874,22 +976,17 @@ async obtenirPostes(params = {}) {
   async obtenirEmbauches(
     params = {}
   ) {
-    const response = await hrClient.get(
+    const embauches = await chargerToutesLesPages(
       "recruitment/embauches/",
-      { params }
-    );
-
-    const embauches = extraireListe(
-      response.data
+      params
     );
 
     return {
       embauches,
-      count:
-        response.data?.count ??
-        embauches.length,
+      count: embauches.length,
     };
   },
+
 
   async obtenirEmbauche(id) {
     const response = await hrClient.get(
@@ -897,6 +994,71 @@ async obtenirPostes(params = {}) {
     );
 
     return response.data;
+  },
+
+  // ===================================================
+  // DÃ‰SISTEMENTS APRÃˆS EMBAUCHE
+  // ===================================================
+
+  async obtenirDesistements(params = {}) {
+    const desistements = await chargerToutesLesPages(
+      "recruitment/desistements/",
+      params
+    );
+
+    return {
+      desistements,
+      count: desistements.length,
+    };
+  },
+
+
+  async signalerDesistement({
+    embaucheId,
+    dateDesistement,
+    motif = "",
+    commentaire = "",
+    relancerRecrutement = true,
+    dateRepriseRecrutement = null,
+  }) {
+    const response = await hrClient.post(
+      "recruitment/desistements/",
+      {
+        embauche: embaucheId,
+        date_desistement: dateDesistement,
+        motif: motif || "",
+        commentaire: commentaire || "",
+        relancer_recrutement: Boolean(
+          relancerRecrutement
+        ),
+        date_reprise_recrutement:
+          relancerRecrutement
+            ? dateRepriseRecrutement
+            : null,
+      }
+    );
+
+    return response.data;
+  },
+
+  async obtenirRecrutementsAReprendre(
+    params = {}
+  ) {
+    const response = await hrClient.get(
+      "recruitment/desistements/a-reprendre/",
+      { params }
+    );
+
+    const desistements = extraireListe(
+      response.data
+    );
+
+    return {
+      desistements,
+      count:
+        response.data?.count ??
+        desistements.length,
+    };
   },
 
 async enregistrerEmbauche({
@@ -929,7 +1091,7 @@ async enregistrerEmbauche({
   };
 
   /*
-   * On ajoute les champs cadres uniquement lorsqu’ils sont fournis.
+   * On ajoute les champs cadres uniquement lorsqu'ils sont fournis.
    * Cela préserve le fonctionnement du recrutement ouvrier.
    */
 
@@ -989,6 +1151,26 @@ async confirmerEmbauche(embaucheId) {
   return response.data;
 },
 
+async telechargerFichePoste(embaucheId, nomCandidat = "candidat") {
+  const response = await hrClient.get(
+    `recruitment/embauches/${embaucheId}/fiche-poste/`,
+    { responseType: "blob" }
+  );
+
+  const url = window.URL.createObjectURL(response.data);
+  const lien = document.createElement("a");
+  const nomSur = nomCandidat
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "_");
+
+  lien.href = url;
+  lien.download = `fiche_de_poste_${nomSur || "candidat"}.docx`;
+  document.body.appendChild(lien);
+  lien.click();
+  lien.remove();
+  window.URL.revokeObjectURL(url);
+},
+
   async modifierDocumentCandidat(
     documentId,
     {
@@ -1010,7 +1192,7 @@ async confirmerEmbauche(embaucheId) {
   },
 
   // ===================================================
-  // PRÉPARATION DE L’EMBAUCHE
+  // PRÃ‰PARATION DE L'EMBAUCHE
   // ===================================================
 
   async obtenirTachesPreparation(
@@ -1101,6 +1283,26 @@ async confirmerEmbauche(embaucheId) {
     );
   },
 
+  // Candidats dont l'utilisateur connecté est rédacteur
+  // du compte rendu (page « Mes comptes rendus à rédiger »)
+  async obtenirMesComptesRendus() {
+    const response = await hrClient.get(
+      "recruitment/mes-comptes-rendus/"
+    );
+
+    return response.data || [];
+  },
+
+  async obtenirMonCompteRendu(
+    candidatId
+  ) {
+    const response = await hrClient.get(
+      `recruitment/mes-comptes-rendus/${candidatId}/`
+    );
+
+    return response.data;
+  },
+
   async creerCompteRenduCadre(
     payload
   ) {
@@ -1167,6 +1369,38 @@ async validerEtEnvoyerCompteRenduCadre(
     const url =
       window.URL.createObjectURL(
         fichier
+      );
+
+    const lien =
+      document.createElement("a");
+
+    lien.href = url;
+    lien.download = nomFichier;
+
+    document.body.appendChild(lien);
+    lien.click();
+    lien.remove();
+
+    window.URL.revokeObjectURL(url);
+
+    return response;
+  },
+
+  // CV du candidat (rédacteurs et accès Recrutement)
+  async telechargerCvCandidat(
+    candidatId,
+    nomFichier = "cv"
+  ) {
+    const response = await hrClient.get(
+      `recruitment/mes-comptes-rendus/${candidatId}/cv/`,
+      {
+        responseType: "blob",
+      }
+    );
+
+    const url =
+      window.URL.createObjectURL(
+        response.data
       );
 
     const lien =

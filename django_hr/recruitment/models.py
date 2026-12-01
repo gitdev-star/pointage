@@ -212,6 +212,11 @@ class DemandeRecrutement(models.Model):
         default=0
     )
 
+    remarque = models.TextField(
+        blank=True,
+        default="",
+    )
+
     date_prevue_recrutement = models.DateField()
 
     motif = models.CharField(
@@ -447,33 +452,35 @@ class DemandeRecrutement(models.Model):
 
 class ProcessusRecrutement(models.Model):
     class Statut(models.TextChoices):
+        PAS_COMMENCE = "PAS_COMMENCE", "Pas commencé"
         EN_COURS = "EN_COURS", "En cours"
-        TERMINE = "TERMINE", "Terminé"
+        EN_PAUSE = "EN_PAUSE", "En pause"
+        CLOTURE = "CLOTURE", "Clôturé"
+        RELANCE_DESISTEMENT = (
+            "RELANCE_DESISTEMENT",
+            "Relancé suite à un désistement",
+        )
 
     ETAPES_OUVRIER = {
-        1: "Création de l’offre",
-        2: "Publication de l’offre",
-        3: "Fiche de transparence",
-        4: "Suivi des candidatures",
-        5: "Retour RH",
-        6: "Embauche",
+        1: "Création et publication de l’offre",
+        2: "Fiche de transparence",
+        3: "Candidats favorables",
+        4: "Embauche",
     }
 
     ETAPES_CADRE = {
-        1: "Création de l’offre",
+        1: "Création et publication de l’offre",
 
-        2: "Publication de l’offre",
-
-        3: (
+        2: (
             "Suivi des candidatures, "
             "entretiens et comptes rendus"
         ),
 
-        4: (
+        3: (
             "Préparation de l’embauche"
         ),
 
-        5: (
+        4: (
             "Embauche, onboarding "
             "et clôture"
         ),
@@ -505,10 +512,14 @@ class ProcessusRecrutement(models.Model):
     )
 
     statut = models.CharField(
-        max_length=20,
+        max_length=30,
         choices=Statut.choices,
-        default=Statut.EN_COURS,
+        default=Statut.PAS_COMMENCE,
     )
+
+    motif_pause = models.TextField(blank=True, default="")
+
+    date_pause = models.DateTimeField(null=True, blank=True)
 
     fichier_suivi = models.FileField(
         upload_to="recrutement/suivi/",
@@ -536,6 +547,23 @@ class ProcessusRecrutement(models.Model):
         null=True,
         blank=True,
         related_name="processus_recrutement_clotures",
+    )
+
+    # Liste des processus : ce qui bloque le recrutement (texte libre),
+    # avec la date et l'auteur de la dernière modification.
+    commentaire_blocage = models.TextField(blank=True, default="")
+
+    commentaire_blocage_date = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    commentaire_blocage_par = models.ForeignKey(
+        "accounts.HRProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="processus_recrutement_commentaires_blocage",
     )
 
     date_creation = models.DateTimeField(
@@ -666,7 +694,7 @@ class ProcessusRecrutement(models.Model):
             )
 
             self.statut = (
-                self.Statut.TERMINE
+                self.Statut.CLOTURE
             )
 
             self.demande.statut = (
@@ -684,6 +712,9 @@ class ProcessusRecrutement(models.Model):
             self.etape_actuelle = (
                 numero_etape + 1
             )
+
+            if self.statut == self.Statut.PAS_COMMENCE:
+                self.statut = self.Statut.EN_COURS
 
         self.save(
             update_fields=[
@@ -714,6 +745,17 @@ def chemin_fichier_offre(instance, filename):
     )
 
     return f"recruitment/offres/{annee}/{nom_fichier}"
+
+
+def chemin_cv_candidat(instance, filename):
+    """
+    CV des candidats cadres : nom aléatoire, pour qu'on ne
+    puisse pas deviner l'adresse du fichier.
+    """
+    extension = os.path.splitext(filename)[1].lower()
+    annee = timezone.localdate().year
+
+    return f"recruitment/cv/{annee}/cv-{uuid.uuid4().hex}{extension}"
 
 
 class OffreRecrutement(models.Model):
@@ -930,10 +972,10 @@ class FicheTransparence(models.Model):
         SITE_2 = "SITE_2", "PBI 2"
         SITE_3 = "SITE_3", "PBI 3"
 
-    processus = models.OneToOneField(
+    processus = models.ForeignKey(
         ProcessusRecrutement,
         on_delete=models.CASCADE,
-        related_name="fiche_transparence",
+        related_name="fiches_transparence",
     )
 
     date_fiche = models.DateField(
@@ -1035,6 +1077,12 @@ class Candidat(models.Model):
             "Embauché",
         )
 
+        DESISTE = (
+            "DESISTE",
+            "Désisté",
+        )
+
+
     processus = models.ForeignKey(
         ProcessusRecrutement,
         on_delete=models.CASCADE,
@@ -1077,18 +1125,69 @@ class Candidat(models.Model):
         )
     )
 
+    # Participants à l'entretien (cadres) : ils reçoivent, 1 h après
+    # l'heure prévue, le mail demandant le compte rendu, puis une
+    # relance 30 min plus tard s'il n'est toujours pas fait.
+    emails_participants_entretien = models.JSONField(
+        default=list,
+        blank=True,
+    )
+
+    # Rédacteurs du compte rendu (cadres), choisis par le responsable
+    # recrutement à la planification. Ils peuvent rédiger, valider et
+    # envoyer au DRH le compte rendu de ce candidat, même sans la
+    # permission Recrutement. Leurs emails remplissent
+    # emails_participants_entretien (mail et relance).
+    redacteurs_compte_rendu = models.ManyToManyField(
+        "accounts.HRProfile",
+        blank=True,
+        related_name="candidats_compte_rendu",
+    )
+
+    # CV du candidat cadre, joint à la planification (facultatif).
+    # Envoyé avec l'invitation et le mail de compte rendu, et
+    # consultable par les rédacteurs.
+    cv = models.FileField(
+        upload_to=chemin_cv_candidat,
+        null=True,
+        blank=True,
+    )
+
+    cv_nom_original = models.CharField(
+        max_length=255,
+        blank=True,
+    )
+
+    date_mail_compte_rendu = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    date_relance_compte_rendu = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
     source = models.CharField(
         max_length=200,
         blank=True,
     )
 
     # Utilisée seulement pour les ouvriers.
+    # Ancien téléversement de la fiche, conservé
+    # pour l'historique.
     fiche_test = models.FileField(
         upload_to=(
             "recrutement/fiches-test/"
         ),
         null=True,
         blank=True,
+    )
+
+    # Case à cocher de l'étape 3 (ouvriers) :
+    # le candidat a bien remis sa fiche de test.
+    fiche_test_recue = models.BooleanField(
+        default=False
     )
 
     statut = models.CharField(
@@ -1161,7 +1260,10 @@ class Candidat(models.Model):
 
         if (
             self.est_cadre
-            and self.fiche_test
+            and (
+                self.fiche_test
+                or self.fiche_test_recue
+            )
         ):
             erreurs["fiche_test"] = (
                 "La fiche de test ne concerne "
@@ -1236,13 +1338,16 @@ class Candidat(models.Model):
 
         if (
             self.statut
-            != self.Statut.EMBAUCHE
+            not in [
+                self.Statut.EMBAUCHE,
+                self.Statut.DESISTE,
+            ]
             and self.processus_id
             and self.est_ouvrier
         ):
             self.statut = (
                 self.Statut.RECU
-                if self.fiche_test
+                if self.fiche_test_recue
                 else self.Statut.NON_RECU
             )
 
@@ -1973,43 +2078,10 @@ class CompteRenduEntretienCadre(
                     "est obligatoire."
                 )
 
-            if (
-                self.pretention_salariale
-                is None
-            ):
-                erreurs[
-                    "pretention_salariale"
-                ] = (
-                    "La prétention salariale "
-                    "est obligatoire."
-                )
-
-            if (
-                not self
-                .disponibilite
-                .strip()
-            ):
-                erreurs["disponibilite"] = (
-                    "La disponibilité "
-                    "est obligatoire."
-                )
-
-            if (
-                self.annees_experience
-                is None
-            ):
-                erreurs[
-                    "annees_experience"
-                ] = (
-                    "Le nombre d’années "
-                    "d’expérience est obligatoire."
-                )
-
-            if not self.diplome.strip():
-                erreurs["diplome"] = (
-                    "Le diplôme "
-                    "est obligatoire."
-                )
+            # Profil professionnel (prétention, disponibilité,
+            # expérience, diplôme) retiré du formulaire : le CV
+            # du candidat est joint à la planification. Les
+            # colonnes restent pour les anciens comptes rendus.
 
             if not self.decision_finale:
                 erreurs["decision_finale"] = (
@@ -2793,23 +2865,7 @@ class Embauche(models.Model):
                     "n’a pas été retenu."
                 )
 
-            try:
-                retour_rh = (
-                    self.candidat
-                    .retour_rh
-                )
-            except RetourRHCandidat.DoesNotExist:
-                erreurs["candidat"] = (
-                    "Le Retour RH du candidat "
-                    "n’a pas encore été enregistré."
-                )
-            else:
-                if not retour_rh.liste_remise:
-                    erreurs["candidat"] = (
-                        "La liste des documents "
-                        "n’a pas encore été remise "
-                        "au candidat."
-                    )
+            # La liste des dossiers à fournir est facultative.
 
         if erreurs:
             raise ValidationError(erreurs)
@@ -2825,28 +2881,144 @@ class Embauche(models.Model):
             f"{self.candidat.nom_complet}"
         )
 
-
 class DesistementEmbauche(models.Model):
-    """Withdrawal/desistement record for a hire (Embauche) — recruitment restart tracking."""
-
     embauche = models.OneToOneField(
-        "recruitment.Embauche", on_delete=models.PROTECT, related_name="desistement"
+        "Embauche",
+        on_delete=models.PROTECT,
+        related_name="desistement",
     )
+
     date_desistement = models.DateField()
-    motif = models.TextField(blank=True, default="")
-    commentaire = models.TextField(blank=True, default="")
-    relancer_recrutement = models.BooleanField(default=True)
-    date_reprise_recrutement = models.DateField(blank=True, null=True)
-    date_cloture_initiale = models.DateTimeField(blank=True, null=True, editable=False)
-    date_nouvelle_cloture = models.DateTimeField(blank=True, null=True, editable=False)
-    date_enregistrement = models.DateTimeField(auto_now_add=True)
+
+    motif = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    commentaire = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    relancer_recrutement = models.BooleanField(
+        default=True,
+    )
+
+    date_reprise_recrutement = models.DateField(
+        null=True,
+        blank=True,
+    )
+
+    # Première clôture, avant le désistement.
+    date_cloture_initiale = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
+    # Nouvelle clôture, après la reprise.
+    date_nouvelle_cloture = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
     enregistre_par = models.ForeignKey(
-        "accounts.HRProfile", on_delete=models.SET_NULL, null=True, blank=True,
+        "accounts.HRProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="desistements_enregistres",
     )
 
-    class Meta:
-        ordering = ["-date_enregistrement"]
+    date_enregistrement = models.DateTimeField(
+        auto_now_add=True,
+    )
 
-    def __str__(self):
-        return f"Desistement — {self.embauche} ({self.date_desistement})"
+    class Meta:
+        ordering = [
+            "-date_enregistrement",
+        ]
+
+    def clean(self):
+        super().clean()
+
+        erreurs = {}
+
+        if not self.embauche_id:
+            return
+
+        if not self.embauche.confirmee:
+            erreurs["embauche"] = (
+                "Seule une embauche confirmee peut "
+                "faire l'objet d'un desistement."
+            )
+
+        if (
+            self.date_desistement
+            and self.date_desistement
+            > timezone.localdate()
+        ):
+            erreurs["date_desistement"] = (
+                "La date du desistement ne peut "
+                "pas etre dans le futur."
+            )
+
+        if self.relancer_recrutement:
+            if not self.date_reprise_recrutement:
+                erreurs[
+                    "date_reprise_recrutement"
+                ] = (
+                    "La date de reprise est obligatoire "
+                    "lorsque le recrutement est repris."
+                )
+
+            elif (
+                self.date_desistement
+                and self.date_reprise_recrutement
+                < self.date_desistement
+            ):
+                erreurs[
+                    "date_reprise_recrutement"
+                ] = (
+                    "La date de reprise ne peut pas "
+                    "etre anterieure a la date du "
+                    "desistement."
+                )
+
+        else:
+            self.date_reprise_recrutement = None
+
+            if not (
+                self.motif
+                and self.motif.strip()
+            ):
+                erreurs["motif"] = (
+                    "Le motif est obligatoire lorsque "
+                    "le recrutement n'est pas repris."
+                )
+
+        if erreurs:
+            raise ValidationError(erreurs)
+
+    def save(self, *args, **kwargs):
+        if (
+            self.embauche_id
+            and not self.date_cloture_initiale
+        ):
+            self.date_cloture_initiale = (
+                self.embauche
+                .candidat
+                .processus
+                .date_cloture
+            )
+
+        if not self.relancer_recrutement:
+            self.date_reprise_recrutement = None
+
+        self.full_clean()
+
+        return super().save(
+            *args,
+            **kwargs
+        ) 

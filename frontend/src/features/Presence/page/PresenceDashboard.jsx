@@ -61,6 +61,8 @@ import React from "react";
 import useAttendanceData from "../hook/usePresence";
 import DashboardHeader from "../components/PresenceHeader";
 import StatsGrid from "../components/StatGrid";
+import useBadgeMap from "../hook/useBadgeMap";
+import { classifyPresence } from "../utils/classifyPresence";
 import PresenceCharts from "../components/PresenceChart";
 import LateByFactoryChart from "../components/LateByFactoryChart";
 import useLateByFactory from "../hook/useLateByFactory";
@@ -73,6 +75,13 @@ export default function PresenceDashboard() {
   const today = new Date().toISOString().split("T")[0];
   const { data: factoryData, loading: factoryLoading } = useLateByFactory(state.employeeMap, today);
 
+  const badgeMap = useBadgeMap();
+  const classified = classifyPresence(state.kpi, badgeMap);
+  const chartKpi = classified
+    ? { ...state.kpi, presents: classified.presentActive, late: classified.lateActive }
+    : state.kpi;
+  const chartTotal = classified ? classified.totalActive : state.totalActive;
+  const chartAbsent = classified ? Math.max(0, classified.totalActive - classified.presentActive) : null;
   const absentCount = state.totalActive != null && state.kpi?.presents != null
     ? Math.max(0, state.totalActive - state.kpi.presents)
     : 0;
@@ -88,6 +97,15 @@ export default function PresenceDashboard() {
     });
   };
 
+console.log("CALCUL ABSENCE", {
+  totalActive: state.totalActive,
+  presents: state.kpi?.presents,
+  late: state.kpi?.late,
+  absentCount,
+  attendanceRows: state.attendanceData.length,
+  filters: state.filters,
+});
+
   return (
     <div className="min-h-screen bg-gray-100 p-6">
       <DashboardHeader
@@ -95,7 +113,7 @@ export default function PresenceDashboard() {
         onRefresh={actions.fetchAttendance}
         onExport={handleExport}
       />
-      <StatsGrid
+      <StatsGrid classified={classified} attendanceData={state.attendanceData}
         stats={state.stats}
         totalRecords={state.attendanceData.length}
         kpi={state.kpi}
@@ -104,10 +122,10 @@ export default function PresenceDashboard() {
       />
 
       <PresenceCharts
-        kpi={state.kpi}
-        totalActive={state.totalActive}
+        kpi={chartKpi}
+        totalActive={chartTotal}
         attendanceData={state.attendanceData}
-        absentCount={absentCount}
+        absentCount={chartAbsent ?? absentCount}
       />
 
       <LateByFactoryChart data={factoryData} loading={factoryLoading} />

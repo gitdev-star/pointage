@@ -1,5 +1,7 @@
 import logging
 import mimetypes
+from datetime import timedelta, timezone as dt_timezone
+from email.utils import parseaddr
 from pathlib import Path
 
 from django.conf import settings
@@ -15,6 +17,7 @@ from django.db import models
 from accounts.models import HRProfile
 
 from .models import (
+    CompteRenduEntretienCadre,
     Embauche,
     TachePreparationEmbauche,
 )
@@ -29,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 MESSAGE_TEST = (
     "CECI EST UN TEST MAIL POUR "
-    "LE SYSTÈME DE RECRUTEMENT"
+    "LE SYSTEME DE RECRUTEMENT"
 )
 
 
@@ -111,6 +114,7 @@ def envoyer_email(
     contenu_html,
     destinataires,
     pieces_jointes=None,
+    calendrier=None,
 ):
     """
     Fonction commune pour tous les e-mails
@@ -122,6 +126,9 @@ def envoyer_email(
         contenu,
         type_mime,
     )
+
+    calendrier : (contenu_ics, methode) pour une invitation
+    Outlook (methode = "REQUEST" ou "CANCEL").
     """
 
     destinataires_valides = (
@@ -134,32 +141,17 @@ def envoyer_email(
         logger.warning(
             (
                 "Aucun destinataire pour "
-                "l’e-mail : %s"
+                "l'e-mail : %s"
             ),
             sujet,
         )
 
         return False
 
-    sujet_test = f"[TEST] {sujet}"
-
-    contenu_texte_test = (
-        f"{'=' * 70}\n"
-        f"{MESSAGE_TEST}\n"
-        f"{'=' * 70}\n\n"
-        f"{contenu_texte}"
-    )
-
-    contenu_html_test = (
-        ajouter_bandeau_test_html(
-            contenu_html
-        )
-    )
-
     try:
         message = EmailMultiAlternatives(
-            subject=sujet_test,
-            body=contenu_texte_test,
+            subject=sujet,
+            body=contenu_texte,
             from_email=(
                 settings.DEFAULT_FROM_EMAIL
             ),
@@ -167,9 +159,19 @@ def envoyer_email(
         )
 
         message.attach_alternative(
-            contenu_html_test,
+            contenu_html,
             "text/html",
         )
+
+        # Partie text/calendar : Outlook l'affiche comme une
+        # réunion (Accepter / Refuser) et l'ajoute au calendrier.
+        if calendrier:
+            contenu_ics, methode = calendrier
+            message.attach_alternative(
+                contenu_ics,
+                # le charset est ajouté par Django
+                f"text/calendar; method={methode}",
+            )
 
         for piece_jointe in (
             pieces_jointes or []
@@ -189,11 +191,11 @@ def envoyer_email(
         )
 
         logger.info(
-            "E-mail envoyé à %s : %s",
+            "E-mail envoyé à  %s : %s",
             ", ".join(
                 destinataires_valides
             ),
-            sujet_test,
+            sujet,
         )
 
         return True
@@ -201,10 +203,10 @@ def envoyer_email(
     except Exception:
         logger.exception(
             (
-                "Erreur pendant l’envoi "
-                "de l’e-mail : %s"
+                "Erreur pendant l'envoi "
+                "de l'e-mail : %s"
             ),
-            sujet_test,
+            sujet,
         )
 
         return False
@@ -220,11 +222,6 @@ def emails_directeurs_rh():
             is_active=True,
         )
         .exclude(email="")
-        .exclude(
-            email__iexact=(
-                "Aya-ennour.Ely@pb-industries.mg"
-            )
-        )
         .values_list(
             "email",
             flat=True,
@@ -246,6 +243,170 @@ def emails_directeurs_recrutement():
             "email",
             flat=True,
         )
+    )
+
+
+def emails_responsables_recrutement():
+    profil = (
+        HRProfile.objects
+        .filter(
+            is_recruitment_responsible=True,
+            is_active=True,
+            is_director=False,
+        )
+        .exclude(email="")
+        .first()
+    )
+
+    if not profil:
+        return []
+
+    return nettoyer_destinataires(
+        [profil.email]
+    )
+
+
+def notifier_processus_recrutement_cree(
+    processus,
+):
+    """
+    Informe les responsables du recrutement après
+    l'approbation du DRH et la création du processus.
+    """
+
+    destinataires = (
+        emails_responsables_recrutement()
+    )
+
+    if not destinataires:
+        logger.warning(
+            (
+                "Aucun responsable du recrutement actif "
+                "avec une adresse e-mail pour le processus %s."
+            ),
+            processus.pk,
+        )
+        return False
+
+    demande = processus.demande
+
+    poste = (
+        demande.poste.name
+        if demande.poste
+        else "Non renseigné"
+    )
+
+    nombre_a_recruter = (
+        int(demande.nombre_cdi or 0)
+        + int(demande.nombre_cdd or 0)
+    )
+
+    type_recrutement = (
+        demande.get_type_recrutement_display()
+        if demande.type_recrutement
+        else "Non renseigné"
+    )
+
+    url_processus = (
+        f"{settings.FRONTEND_URL.rstrip('/')}"
+        f"/hr/recrutement/processus/{processus.pk}"
+    )
+
+    sujet = (
+        "[Recrutement] Nouveau processus disponible - "
+        f"{demande.reference}"
+    )
+
+    contenu_texte = (
+        "Bonjour,\n\n"
+        "Une demande de recrutement a été approuvée par "
+        "le directeur et le DRH. Le processus de recrutement "
+        "a été crée et peut maintenant être pris en charge.\n\n"
+        f"Référence : {demande.reference}\n"
+        f"Poste : {poste}\n"
+        f"Type de recrutement : {type_recrutement}\n"
+        f"Nombre à  recruter : {nombre_a_recruter}\n\n"
+        f"Accéder au processus : {url_processus}\n"
+    )
+
+    contenu_html = f"""
+    <html>
+      <body style="
+        margin: 0;
+        padding: 24px;
+        background: #f1f5f9;
+        font-family: Arial, sans-serif;
+      ">
+        <div style="
+          max-width: 650px;
+          margin: auto;
+          background: white;
+          border: 1px solid #e2e8f0;
+          border-radius: 12px;
+          overflow: hidden;
+        ">
+          <div style="
+            padding: 20px 24px;
+            background: #2563eb;
+            color: white;
+          ">
+            <h2 style="margin: 0;">
+              Nouveau processus de recrutement
+            </h2>
+            <p style="margin: 8px 0 0; opacity: 0.9;">
+              {escape(demande.reference)}
+            </p>
+          </div>
+
+          <div style="padding: 24px; color: #334155;">
+            <p>Bonjour,</p>
+
+            <p>
+              La demande de recrutement a été approuvée par
+              le directeur et le DRH. Le processus est maintenant
+              disponible et peut être pris en charge.
+            </p>
+
+            <div style="
+              margin: 20px 0;
+              padding: 16px;
+              background: #f8fafc;
+              border-radius: 8px;
+            ">
+              <p style="margin: 0 0 8px;">
+                <strong>Poste :</strong> {escape(poste)}
+              </p>
+              <p style="margin: 0 0 8px;">
+                <strong>Type :</strong> {escape(type_recrutement)}
+              </p>
+              <p style="margin: 0;">
+                <strong>Nombre à  recruter :</strong>
+                {nombre_a_recruter}
+              </p>
+            </div>
+
+            <a href="{escape(url_processus)}" style="
+              display: inline-block;
+              padding: 12px 18px;
+              background: #2563eb;
+              color: white;
+              text-decoration: none;
+              border-radius: 8px;
+              font-weight: bold;
+            ">
+              Ouvrir le processus de recrutement
+            </a>
+          </div>
+        </div>
+      </body>
+    </html>
+    """
+
+    return envoyer_email(
+        sujet=sujet,
+        contenu_texte=contenu_texte,
+        contenu_html=contenu_html,
+        destinataires=destinataires,
     )
 
 
@@ -271,7 +432,7 @@ def notifier_nouvelle_demande(
             .get_motif_remplacement_display()
         )
     else:
-        motif_remplacement = "—"
+        motif_remplacement = "-"
 
     poste = (
         demande.poste.name
@@ -564,7 +725,7 @@ def notifier_validation_directeur_au_drh(
     )
 
     sujet = (
-        "[Recrutement] Approbation DRH requise — "
+        "[Recrutement] Approbation DRH requise - "
         f"{demande.reference}"
     )
 
@@ -579,7 +740,7 @@ def notifier_validation_directeur_au_drh(
         f"Nombre total : {demande.nombre_total}\n"
         f"Validée par : {validateur}\n"
         "Commentaire du directeur : "
-        f"{demande.motif_decision or '—'}\n\n"
+        f"{demande.motif_decision or '-'}\n\n"
         "Pour approuver ou refuser la demande :\n"
         f"{url_approbation}\n"
     )
@@ -649,7 +810,7 @@ def notifier_validation_directeur_au_drh(
               <tr>
                 <td style="{style_label()}">Commentaire</td>
                 <td style="{style_value()}">
-                  {escape(demande.motif_decision or "—")}
+                  {escape(demande.motif_decision or "-")}
                 </td>
               </tr>
             </table>
@@ -725,7 +886,7 @@ def notifier_decision_demande(
     observation = (
         demande.commentaire_drh
         or demande.motif_decision
-        or "—"
+        or "-"
     )
 
     contenu_texte = (
@@ -831,12 +992,15 @@ def envoyer_compte_rendu_cadre(
     au DRH avec le PDF en pièce jointe.
     """
 
+    # DRH_EMAILS (réglage facultatif) reste prioritaire ; sinon
+    # les comptes « directeur », comme pour les demandes.
     destinataires = nettoyer_destinataires(
         getattr(
             settings,
             "DRH_EMAILS",
-            [],
+            None,
         )
+        or emails_directeurs_rh()
     )
 
     if not destinataires:
@@ -878,14 +1042,14 @@ def envoyer_compte_rendu_cadre(
     )
 
     contenu_texte = (
-        "Un compte rendu d’entretien cadre "
+        "Un compte rendu d'entretien cadre "
         "est disponible.\n\n"
         f"Référence : {reference}\n"
         f"Candidat : {candidat.nom_complet}\n"
         f"Poste : {poste}\n"
         f"Décision : {decision}\n\n"
         "Le compte rendu complet est joint "
-        "à cet e-mail au format PDF."
+        "à  cet e-mail au format PDF."
     )
 
     contenu_html = f"""
@@ -910,7 +1074,7 @@ def envoyer_compte_rendu_cadre(
             color: white;
           ">
             <h2 style="margin: 0;">
-              Compte rendu d’entretien cadre
+              Compte rendu d'entretien cadre
             </h2>
 
             <p style="
@@ -924,7 +1088,7 @@ def envoyer_compte_rendu_cadre(
           <div style="padding: 24px;">
             <p>
               Un nouveau compte rendu
-              d’entretien a été validé.
+              d'entretien a été validé.
             </p>
 
             <table style="
@@ -963,7 +1127,7 @@ def envoyer_compte_rendu_cadre(
 
             <p style="margin-top: 20px;">
               Le compte rendu complet est joint
-              à cet e-mail au format PDF.
+              à  cet e-mail au format PDF.
             </p>
           </div>
         </div>
@@ -1158,7 +1322,7 @@ def notifier_services_preparation_cadre(
 
         sujet = (
             "[Recrutement] Préparation de "
-            f"l’embauche de "
+            f"l'embauche de "
             f"{candidat.nom_complet}"
         )
 
@@ -1203,7 +1367,7 @@ def notifier_services_preparation_cadre(
                 color: white;
               ">
                 <h2 style="margin: 0;">
-                  Préparation d’une embauche
+                  Préparation d'une embauche
                 </h2>
 
                 <p style="
@@ -1312,7 +1476,7 @@ def notifier_services_preparation_cadre(
             ""
             if envoye
             else (
-                "L’envoi de la notification "
+                "L'envoi de la notification "
                 "a échoué. Consultez les logs "
                 "du serveur pour obtenir le détail."
             )
@@ -1365,18 +1529,18 @@ def _charger_document_onboarding(
     chemin_configure,
     nom_par_defaut,
 ):
-    """Charge un document à joindre à l'e-mail d'onboarding."""
+    """Charge un document à  joindre à  l'e-mail d'onboarding."""
     if not chemin_configure:
         raise FileNotFoundError(
-            f"Le chemin du document « {nom_par_defaut} » "
-            "n’est pas configuré."
+            f"Le chemin du document Â« {nom_par_defaut} Â» "
+            "n'est pas configuré."
         )
 
     chemin = Path(chemin_configure)
 
     if not chemin.is_file():
         raise FileNotFoundError(
-            f"Le document « {nom_par_defaut} » est introuvable : "
+            f"Le document Â« {nom_par_defaut} Â» est introuvable : "
             f"{chemin}."
         )
 
@@ -1406,7 +1570,7 @@ def envoyer_documents_onboarding_cadre(embauche):
     demande = processus.demande
     destinataires = nettoyer_destinataires([candidat.email])
 
-    # Évite un double envoi lors d'un double clic ou d'une nouvelle
+    # à‰vite un double envoi lors d'un double clic ou d'une nouvelle
     # tentative de confirmation de la même embauche.
     if embauche.documents_cadre_email_envoyes:
         return {
@@ -1441,7 +1605,7 @@ def envoyer_documents_onboarding_cadre(embauche):
         embauche.erreur_envoi_documents_cadre = message
 
         logger.warning(
-            "Documents d’onboarding non envoyés pour l’embauche %s : %s",
+            "Documents d'onboarding non envoyés pour l'embauche %s : %s",
             embauche.pk,
             message,
         )
@@ -1454,7 +1618,7 @@ def envoyer_documents_onboarding_cadre(embauche):
 
     if not embauche.est_cadre:
         return enregistrer_echec(
-            "L’envoi du RI et du Code société est réservé aux cadres."
+            "L'envoi du RI et du Code société est réservé aux cadres."
         )
 
     if not destinataires:
@@ -1487,7 +1651,7 @@ def envoyer_documents_onboarding_cadre(embauche):
     )
 
     sujet = (
-        "[Recrutement] Documents d’intégration — "
+        "[Recrutement] Documents d'intégration - "
         f"{demande.reference}"
     )
 
@@ -1509,7 +1673,7 @@ def envoyer_documents_onboarding_cadre(embauche):
                     border:1px solid #e2e8f0;border-radius:12px;
                     overflow:hidden;">
           <div style="padding:20px 24px;background:#2563eb;color:white;">
-            <h2 style="margin:0;">Documents d’intégration</h2>
+            <h2 style="margin:0;">Documents d'intégration</h2>
             <p style="margin:8px 0 0;">{escape(demande.reference)}</p>
           </div>
           <div style="padding:24px;">
@@ -1547,7 +1711,7 @@ def envoyer_documents_onboarding_cadre(embauche):
 
     if not envoye:
         return enregistrer_echec(
-            "L’envoi de l’e-mail d’onboarding a échoué. "
+            "L'envoi de l'e-mail d'onboarding a échoué. "
             "Consultez les logs du serveur."
         )
 
@@ -1600,3 +1764,475 @@ def style_value():
         "padding: 10px;"
         "border: 1px solid #e2e8f0;"
     )
+
+
+def piece_jointe_cv(candidat):
+    """CV du candidat en pièce jointe (liste vide s'il n'y en a pas)."""
+
+    if not candidat.cv:
+        return []
+
+    nom = candidat.cv_nom_original or Path(candidat.cv.name).name
+
+    try:
+        with candidat.cv.open("rb") as fichier:
+            contenu = fichier.read()
+    except Exception:
+        # Fichier absent du disque : le mail part quand même
+        logger.exception("CV illisible pour le candidat #%s", candidat.pk)
+        return []
+
+    return [(
+        nom,
+        contenu,
+        mimetypes.guess_type(nom)[0] or "application/octet-stream",
+    )]
+
+
+def notifier_compte_rendu_a_faire(
+    candidat, relance=False, destinataires=None,
+):
+    """
+    Demande aux participants de l'entretien cadre d'en faire le
+    compte rendu (1 h après l'heure prévue), ou les relance
+    (30 min plus tard) s'il n'est toujours pas fait.
+    destinataires : pour n'écrire qu'aux rédacteurs ajoutés.
+    """
+
+    if destinataires is None:
+        destinataires = candidat.emails_participants_entretien or []
+
+    processus = candidat.processus
+    demande = processus.demande
+
+    poste = (
+        demande.poste.name
+        if demande.poste
+        else "Non renseigné"
+    )
+
+    date_entretien = timezone.localtime(
+        candidat.date_entretien_prevue
+    ).strftime("%d/%m/%Y à %Hh%M")
+
+    # Rédacteurs choisis : lien direct vers le compte rendu.
+    # Anciens entretiens (emails saisis à la main) : processus.
+    if candidat.redacteurs_compte_rendu.exists():
+        url_processus = (
+            f"{settings.FRONTEND_URL.rstrip('/')}"
+            f"/hr/recrutement/mes-comptes-rendus/{candidat.pk}"
+        )
+        libelle_lien = "Rédiger le compte rendu"
+    else:
+        url_processus = (
+            f"{settings.FRONTEND_URL.rstrip('/')}"
+            f"/hr/recrutement/processus/{processus.pk}"
+        )
+        libelle_lien = "Ouvrir le processus de recrutement"
+
+    if relance:
+        sujet = (
+            "[Recrutement] Relance : compte rendu d'entretien "
+            f"à faire - {candidat.nom_complet}"
+        )
+        titre = "Relance : compte rendu à faire"
+        intro = (
+            "Le compte rendu de l'entretien ci-dessous n'a pas "
+            "encore été fait. Merci de le compléter dès que possible."
+        )
+    else:
+        sujet = (
+            "[Recrutement] Compte rendu d'entretien à faire - "
+            f"{candidat.nom_complet}"
+        )
+        titre = "Compte rendu d'entretien à faire"
+        intro = (
+            "L'entretien ci-dessous est passé. Merci d'en faire le "
+            "compte rendu dans l'outil de recrutement."
+        )
+
+    if candidat.cv:
+        intro += " Le CV du candidat est joint à ce mail."
+
+    contenu_texte = (
+        "Bonjour,\n\n"
+        f"{intro}\n\n"
+        f"Candidat : {candidat.nom_complet}\n"
+        f"Poste : {poste}\n"
+        f"Référence : {demande.reference}\n"
+        f"Entretien prévu le : {date_entretien}\n\n"
+        f"{libelle_lien} : {url_processus}\n"
+    )
+
+    contenu_html = f"""
+    <html>
+      <body style="
+        margin: 0;
+        padding: 24px;
+        background: #f1f5f9;
+        font-family: Arial, sans-serif;
+      ">
+        <div style="
+          max-width: 650px;
+          margin: auto;
+          background: white;
+          border: 1px solid #e2e8f0;
+          border-radius: 12px;
+          overflow: hidden;
+        ">
+          <div style="
+            padding: 20px 24px;
+            background: {'#d97706' if relance else '#2563eb'};
+            color: white;
+          ">
+            <h2 style="margin: 0;">{escape(titre)}</h2>
+            <p style="margin: 8px 0 0; opacity: 0.9;">
+              {escape(demande.reference)}
+            </p>
+          </div>
+
+          <div style="padding: 24px; color: #334155;">
+            <p>Bonjour,</p>
+
+            <p>{escape(intro)}</p>
+
+            <table style="
+              width: 100%;
+              margin: 20px 0;
+              border-collapse: collapse;
+            ">
+              <tr>
+                <td style="{style_label()}">Candidat</td>
+                <td style="{style_value()}">
+                  {escape(candidat.nom_complet)}
+                </td>
+              </tr>
+              <tr>
+                <td style="{style_label()}">Poste</td>
+                <td style="{style_value()}">{escape(poste)}</td>
+              </tr>
+              <tr>
+                <td style="{style_label()}">Entretien prévu le</td>
+                <td style="{style_value()}">
+                  {escape(date_entretien)}
+                </td>
+              </tr>
+            </table>
+
+            <a href="{escape(url_processus)}" style="
+              display: inline-block;
+              padding: 12px 18px;
+              background: #2563eb;
+              color: white;
+              text-decoration: none;
+              border-radius: 8px;
+              font-weight: bold;
+            ">
+              {escape(libelle_lien)}
+            </a>
+          </div>
+        </div>
+      </body>
+    </html>
+    """
+
+    return envoyer_email(
+        sujet=sujet,
+        contenu_texte=contenu_texte,
+        contenu_html=contenu_html,
+        destinataires=destinataires,
+        pieces_jointes=piece_jointe_cv(candidat),
+    )
+
+
+# ---------------------------------------------------------------
+# Invitation Outlook (fichier iCalendar) pour l'entretien cadre
+# ---------------------------------------------------------------
+
+# Pas de durée dans le modèle : l'invitation bloque 1 h.
+DUREE_ENTRETIEN_MINUTES = 60
+
+# Origine du numéro de version (SEQUENCE) : 01/01/2026 UTC.
+ORIGINE_SEQUENCE = 1767225600
+
+
+def echapper_ics(texte):
+    """Échappe un texte pour un champ iCalendar (RFC 5545)."""
+
+    return (
+        str(texte or "")
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+    )
+
+
+def plier_ligne_ics(ligne):
+    """Coupe les lignes à 75 octets, comme le demande la norme."""
+
+    morceaux = []
+    courant = ""
+
+    for caractere in ligne:
+        limite = 75 if not morceaux else 74
+        if len((courant + caractere).encode("utf-8")) > limite:
+            morceaux.append(courant)
+            courant = caractere
+        else:
+            courant += caractere
+
+    morceaux.append(courant)
+    return "\r\n ".join(morceaux)
+
+
+def format_date_ics(valeur):
+    return valeur.astimezone(
+        dt_timezone.utc
+    ).strftime("%Y%m%dT%H%M%SZ")
+
+
+def adresse_organisateur():
+    return parseaddr(settings.DEFAULT_FROM_EMAIL or "")[1]
+
+
+def uid_entretien(candidat_id):
+    """Même UID à chaque envoi : Outlook met à jour la réunion."""
+
+    domaine = adresse_organisateur().split("@")[-1] or "rh.local"
+    return f"entretien-candidat-{candidat_id}@{domaine}"
+
+
+def construire_ics_entretien(
+    candidat, destinataires, methode, date_entretien=None,
+):
+    """
+    Construit l'invitation (REQUEST) ou l'annulation (CANCEL)
+    de l'entretien d'un candidat cadre.
+    """
+
+    demande = candidat.processus.demande
+    poste = demande.poste.name if demande.poste else "Non renseigné"
+
+    debut = date_entretien or candidat.date_entretien_prevue
+    fin =debut + timedelta(minutes=DUREE_ENTRETIEN_MINUTES)
+    maintenant = timezone.now()
+
+    # Doit augmenter à chaque envoi pour qu'Outlook prenne
+    # la dernière version de la réunion.
+    sequence = int(maintenant.timestamp()) - ORIGINE_SEQUENCE
+
+    url = (
+        f"{settings.FRONTEND_URL.rstrip('/')}"
+        f"/hr/recrutement/mes-comptes-rendus/{candidat.pk}"
+    )
+
+    description = (
+        "Entretien de recrutement\n"
+        f"Candidat : {candidat.nom_complet}\n"
+        f"Poste : {poste}\n"
+        f"Référence : {demande.reference}\n\n"
+        f"Compte rendu : {url}"
+    )
+
+    lignes = [
+        "BEGIN:VCALENDAR",
+        "PRODID:-//Systeme RH//Recrutement//FR",
+        "VERSION:2.0",
+        "CALSCALE:GREGORIAN",
+        f"METHOD:{methode}",
+        "BEGIN:VEVENT",
+        f"UID:{uid_entretien(candidat.pk)}",
+        f"SEQUENCE:{sequence}",
+        f"DTSTAMP:{format_date_ics(maintenant)}",
+        f"DTSTART:{format_date_ics(debut)}",
+        f"DTEND:{format_date_ics(fin)}",
+        "SUMMARY:" + echapper_ics(
+            f"Entretien - {candidat.nom_complet} ({poste})"
+        ),
+        "DESCRIPTION:" + echapper_ics(description),
+        "ORGANIZER;CN=Recrutement RH:mailto:"
+        f"{adresse_organisateur()}",
+    ]
+
+    for email in destinataires:
+        lignes.append(
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;"
+            f"PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{email}"
+        )
+
+    if methode == "CANCEL":
+        lignes += ["STATUS:CANCELLED", "TRANSP:TRANSPARENT"]
+    else:
+        lignes += [
+            "STATUS:CONFIRMED",
+            "TRANSP:OPAQUE",
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            "DESCRIPTION:Rappel entretien",
+            "TRIGGER:-PT15M",
+            "END:VALARM",
+        ]
+
+    lignes += ["END:VEVENT", "END:VCALENDAR"]
+
+    return "\r\n".join(
+        plier_ligne_ics(ligne) for ligne in lignes
+    ) + "\r\n"
+
+
+def corps_invitation_entretien(
+    candidat, titre, intro, couleur, date_entretien=None,
+):
+    demande = candidat.processus.demande
+    poste = demande.poste.name if demande.poste else "Non renseigné"
+    date_entretien = timezone.localtime(
+        date_entretien or candidat.date_entretien_prevue
+    ).strftime("%d/%m/%Y à %Hh%M")
+
+    contenu_texte = (
+        "Bonjour,\n\n"
+        f"{intro}\n\n"
+        f"Candidat : {candidat.nom_complet}\n"
+        f"Poste : {poste}\n"
+        f"Référence : {demande.reference}\n"
+        f"Date : {date_entretien}\n"
+    )
+
+    contenu_html = f"""
+    <html>
+      <body style="margin: 0; padding: 24px; background: #f1f5f9;
+                   font-family: Arial, sans-serif;">
+        <div style="max-width: 650px; margin: auto; background: white;
+                    border: 1px solid #e2e8f0; border-radius: 12px;
+                    overflow: hidden;">
+          <div style="padding: 20px 24px; background: {couleur};
+                      color: white;">
+            <h2 style="margin: 0;">{escape(titre)}</h2>
+            <p style="margin: 8px 0 0; opacity: 0.9;">
+              {escape(demande.reference)}
+            </p>
+          </div>
+          <div style="padding: 24px; color: #334155;">
+            <p>Bonjour,</p>
+            <p>{escape(intro)}</p>
+            <table style="width: 100%; margin: 20px 0;
+                          border-collapse: collapse;">
+              <tr>
+                <td style="{style_label()}">Candidat</td>
+                <td style="{style_value()}">
+                  {escape(candidat.nom_complet)}
+                </td>
+              </tr>
+              <tr>
+                <td style="{style_label()}">Poste</td>
+                <td style="{style_value()}">{escape(poste)}</td>
+              </tr>
+              <tr>
+                <td style="{style_label()}">Date</td>
+                <td style="{style_value()}">
+                  {escape(date_entretien)}
+                </td>
+              </tr>
+            </table>
+          </div>
+        </div>
+      </body>
+    </html>
+    """
+
+    return contenu_texte, contenu_html, date_entretien
+
+
+def envoyer_invitation_entretien(
+    candidat,
+    destinataires,
+    modification=False,
+):
+    """Invitation Outlook, ou mise à jour si l'entretien est déplacé."""
+
+    destinataires = nettoyer_destinataires(destinataires)
+    if not destinataires:
+        return False
+
+    if modification:
+        titre = "Entretien replanifié"
+        intro = (
+            "L'entretien ci-dessous a été déplacé. "
+            "La réunion sera mise à jour dans votre calendrier Outlook."
+        )
+    else:
+        titre = "Invitation à un entretien de recrutement"
+        intro = (
+            "Vous êtes invité(e) à l'entretien ci-dessous. "
+            "Acceptez l'invitation pour l'ajouter à votre "
+            "calendrier Outlook."
+        )
+
+    if candidat.cv:
+        intro += " Le CV du candidat est joint à ce mail."
+
+    contenu_texte, contenu_html, date_entretien = (
+        corps_invitation_entretien(candidat, titre, intro, "#7c3aed")
+    )
+
+    prefixe = "Entretien replanifié" if modification else "Invitation"
+
+    return envoyer_email(
+        sujet=(
+            f"[Recrutement] {prefixe} : "
+            f"{candidat.nom_complet} - {date_entretien}"
+        ),
+        contenu_texte=contenu_texte,
+        contenu_html=contenu_html,
+        destinataires=destinataires,
+        pieces_jointes=piece_jointe_cv(candidat),
+        calendrier=(
+            construire_ics_entretien(
+                candidat, destinataires, "REQUEST"
+            ),
+            "REQUEST",
+        ),
+    )
+
+
+def preparer_annulation_entretien(
+    candidat, destinataires, date_entretien=None,
+):
+    """
+    Prépare le mail d'annulation (à passer à envoyer_email).
+    Il est construit tout de suite pour pouvoir partir même
+    après la suppression du candidat.
+    """
+
+    destinataires = nettoyer_destinataires(destinataires)
+    if not destinataires:
+        return None
+
+    contenu_texte, contenu_html, date_affichee = (
+        corps_invitation_entretien(
+            candidat,
+            "Entretien annulé",
+            "L'entretien ci-dessous est annulé. "
+            "Il sera retiré de votre calendrier Outlook.",
+            "#dc2626",
+            date_entretien,
+        )
+    )
+
+    return {
+        "sujet": (
+            "[Recrutement] Entretien annulé : "
+            f"{candidat.nom_complet} - {date_affichee}"
+        ),
+        "contenu_texte": contenu_texte,
+        "contenu_html": contenu_html,
+        "destinataires": destinataires,
+        "calendrier": (
+            construire_ics_entretien(
+                candidat, destinataires, "CANCEL", date_entretien
+            ),
+            "CANCEL",
+        ),
+    }

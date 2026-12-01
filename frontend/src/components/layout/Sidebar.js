@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { logout } from "../../api/auth";
+import recrutementApi from "../../api/recrutementApi";
 import { useHRAuth } from "../../contexts/HRAuthContext";
 import NavSection from "./NavSection";
 import NavItem from "./NavItem";
@@ -23,22 +24,72 @@ const RECRUTEMENT_ITEMS = [
   {
     to: "/hr/recrutement",
     label: "Tableau de bord",
+    permission: "recruitment_read",
   },
   {
     to: "/hr/recrutement/demande",
     label: "Demande de recrutement",
+    permission: "recruitment_requests_read",
   },
   {
     to: "/hr/recrutement/processus",
     label: "Processus de recrutement",
+    permission: "recruitment_read",
   },
+  // {
+  //   to: "/hr/recrutement/comptes-rendus",
+  //   label: "Comptes rendus",
+  //   permission: "recruitment_read",
+  // },
 ];
 
 export default function Sidebar({ isOpen, onClose }) {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const { hrProfile, canSee } = useHRAuth();
+  const {
+    hrProfile,
+    can,
+    canSee,
+  } = useHRAuth();
+
+  /*
+   * Rédacteurs de comptes rendus : la ligne « Mes comptes
+   * rendus à rédiger » n'apparaît que s'ils ont été choisis
+   * pour au moins un entretien (nombre = comptes rendus à faire).
+   */
+  const [mesComptesRendus, setMesComptesRendus] = useState([]);
+
+  useEffect(() => {
+    let actif = true;
+
+    recrutementApi
+      .obtenirMesComptesRendus()
+      .then((liste) => actif && setMesComptesRendus(liste))
+      .catch(() => actif && setMesComptesRendus([]));
+
+    return () => {
+      actif = false;
+    };
+  }, [location.pathname]);
+
+  const nbComptesRendusARediger = mesComptesRendus.filter(
+    (candidat) => candidat.a_rediger
+  ).length;
+
+  const recrutementItems = [
+    ...RECRUTEMENT_ITEMS.filter((item) => can(item.permission)),
+    ...(mesComptesRendus.length > 0
+      ? [{
+          to: "/hr/recrutement/mes-comptes-rendus",
+          label: "Mes comptes rendus à rédiger",
+          badge: nbComptesRendusARediger,
+          matchPrefix: true,
+        }]
+      : []),
+  ];
+
+  const peutVoirRecrutement = recrutementItems.length > 0;
 
   /*
    * Le menu s'ouvre automatiquement lorsque l'utilisateur
@@ -192,72 +243,81 @@ export default function Sidebar({ isOpen, onClose }) {
           )}
 
           {/* Recrutement et formations */}
-          <NavSection title="Recrutement et formations">
+{peutVoirRecrutement && (
+  <NavSection title="Recrutement et formations">
+    <button
+      type="button"
+      onClick={handleRecruitmentToggle}
+      className={`
+        flex w-full items-center justify-between
+        px-5 py-2.5 text-left text-sm
+        transition-colors
+        ${
+          isRecruitmentRoute
+            ? "bg-white/15 text-white"
+            : "text-gray-300 hover:bg-white/10 hover:text-white"
+        }
+      `}
+    >
+      <span className="flex items-center gap-3">
+        <BriefcaseBusiness size={18} />
+        Recrutement
+      </span>
+
+      {recrutementOpen ? (
+        <ChevronDown size={17} />
+      ) : (
+        <ChevronRight size={17} />
+      )}
+    </button>
+
+    {recrutementOpen && (
+      <div className="ml-7 border-l border-white/20 bg-black/10">
+        {recrutementItems
+          .map((item) => {
+          const isActive =
+            location.pathname === item.to
+            || (item.matchPrefix
+              && location.pathname.startsWith(`${item.to}/`));
+
+          return (
             <button
               type="button"
-              onClick={handleRecruitmentToggle}
+              key={item.to}
+              onClick={() => {
+                navigate(item.to);
+                onClose?.();
+              }}
               className={`
-                flex w-full items-center justify-between
-                px-5 py-2.5 text-left text-sm
+                relative block w-full
+                py-2.5 pl-6 pr-3
+                text-left text-sm
                 transition-colors
                 ${
-                  isRecruitmentRoute
-                    ? "bg-white/15 text-white"
+                  isActive
+                    ? "bg-white/15 font-medium text-white"
                     : "text-gray-300 hover:bg-white/10 hover:text-white"
                 }
               `}
             >
-              <span className="flex items-center gap-3">
-                <BriefcaseBusiness size={18} />
-                Recrutement
-              </span>
+              {isActive && (
+                <span className="absolute bottom-2 left-0 top-2 w-1 rounded-r bg-blue-400" />
+              )}
 
-              {recrutementOpen ? (
-                <ChevronDown size={17} />
-              ) : (
-                <ChevronRight size={17} />
+              {item.label}
+
+              {item.badge > 0 && (
+                <span className="ml-2 rounded-full bg-violet-500 px-2 py-0.5 text-xs font-semibold text-white">
+                  {item.badge}
+                </span>
               )}
             </button>
-
-            {recrutementOpen && (
-              <div className="border-l border-white/20 bg-black/10 ml-7">
-                {RECRUTEMENT_ITEMS.map((item) => {
-                  const isActive =
-                    location.pathname === item.to;
-
-                  return (
-                    <button
-                      type="button"
-                      key={item.to}
-                      onClick={() => {
-                        navigate(item.to);
-                        onClose?.();
-                      }}
-                      className={`
-                        relative block w-full
-                        py-2.5 pl-6 pr-3
-                        text-left text-sm
-                        transition-colors
-                        ${
-                          isActive
-                            ? "bg-white/15 font-medium text-white"
-                            : "text-gray-300 hover:bg-white/10 hover:text-white"
-                        }
-                      `}
-                    >
-                      {isActive && (
-                        <span className="absolute bottom-2 left-0 top-2 w-1 rounded-r bg-blue-400" />
-                      )}
-
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Le sous-menu Formation sera ajouté plus tard. */}
-          </NavSection>
+          );
+        })}
+      </div>
+    )}
+  </NavSection>
+)}
 
           {hrAdminItems.length > 0 && (
             <NavSection title="Administration RH">

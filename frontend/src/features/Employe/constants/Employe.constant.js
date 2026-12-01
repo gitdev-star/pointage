@@ -23,6 +23,15 @@ export const CONTRACT_TYPES = {
 
 export const CONTRACT_LABELS = Object.fromEntries(Object.entries(CONTRACT_TYPES).map(([k, v]) => [k, v.label]));
 
+// ── Compte bancaire ───────────────────────────────────────────────────────────
+
+export const COMPTE_BANCAIRE = {
+  RIB:       { label: "RIB",       tw: { bg: "bg-green-50", text: "text-green-800" } },
+  OUVERTURE: { label: "Ouverture", tw: { bg: "bg-amber-50", text: "text-amber-800" } },
+};
+
+export const COMPTE_BANCAIRE_LABELS = Object.fromEntries(Object.entries(COMPTE_BANCAIRE).map(([k, v]) => [k, v.label]));
+
 // ── Congés ────────────────────────────────────────────────────────────────────
 
 export const LEAVE_STATUS_CHIP_COLORS = {
@@ -62,6 +71,7 @@ export const EMPTY_EMPLOYEE_FORM = {
   motif_depart: "",
   matricule_paie: "", affectation: "", hk_ou_pbi: "",
   n_rh: "", salaire: "", classification: "",
+  compte_bancaire: "",
   device_user_id: "", auth_user_id: "",
 };
 
@@ -83,7 +93,7 @@ export const CSV_EXPORT_HEADERS = [
   "Usine","Département","Affectation","Date embauche","CIN",
   "Sexe","CNAPS","Téléphone","Adresse","N RH","Date naissance",
   "Lieu de naissance","Date CIN","Lieu CIN","Nbre enfants", 
-  "Contrat","Statut","Email",
+  "Contrat","Statut","Email","Compte bancaire",
 ];
 
 /** Extrait les valeurs d'un objet employé dans l'ordre des colonnes CSV */
@@ -92,5 +102,6 @@ export const CSV_ROW_EXTRACTOR = (e) => [
   e.factory_name, e.department_name, e.affectation, e.hire_date, e.cin, 
   e.sexe, e.cnaps, e.phone, e.address, e.n_rh, e.birth_date, 
   e.birth_place, e.cin_date, e.cin_place, e.nbre_enfants, 
-  e.contract_type,  e.status, e.email,  
+  e.contract_type,  e.status, e.email,
+  COMPTE_BANCAIRE_LABELS[e.compte_bancaire] || "",
 ]; 

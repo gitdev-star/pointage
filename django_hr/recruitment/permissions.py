@@ -11,11 +11,14 @@ from accounts.permissions import (
 
 class PermissionRecrutement(BasePermission):
     """
-    Lecture : recruitment_read.
-    Écriture : recruitment_write.
+    Lecture :
+    perm_recruitment_read.
 
-    Le DRH et les appels internes disposent
-    automatiquement de cet accès.
+    Écriture :
+    perm_recruitment_write.
+
+    Le Directeur RH et les appels internes
+    disposent automatiquement de l'accès.
     """
 
     message = (
@@ -29,20 +32,148 @@ class PermissionRecrutement(BasePermission):
 
         profil = get_hr_profile(request)
 
+        if not profil or not profil.is_active:
+            return False
+
+        if profil.is_director:
+            return True
+
+        if request.method in SAFE_METHODS:
+            return profil.has_perm(
+                "recruitment_read"
+            )
+
+        return profil.has_perm(
+            "recruitment_write"
+        )
+
+    def has_object_permission(
+        self,
+        request,
+        view,
+        objet,
+    ):
+        return self.has_permission(
+            request,
+            view,
+        )
+
+def acces_recrutement_complet(request, view):
+    """
+    Accès habituel du module Recrutement (directeur,
+    recruitment_read / recruitment_write, appels internes).
+    """
+    return PermissionRecrutement().has_permission(request, view)
+
+
+class PermissionCompteRendu(BasePermission):
+    """
+    Compte rendu d'entretien cadre.
+
+    Accès habituel du module Recrutement, ou rédacteur choisi
+    à la planification : il peut lire, rédiger, valider et
+    envoyer au DRH le compte rendu de ses candidats uniquement,
+    sans pouvoir le supprimer.
+    """
+
+    message = (
+        "Vous n’êtes pas rédacteur de ce compte rendu."
+    )
+
+    def has_permission(self, request, view):
+        if acces_recrutement_complet(request, view):
+            return True
+
+        profil = get_hr_profile(request)
+
+        if not profil or not profil.is_active:
+            return False
+
+        if getattr(view, "action", None) == "destroy":
+            return False
+
+        return profil.candidats_compte_rendu.exists()
+
+    def has_object_permission(
+        self,
+        request,
+        view,
+        objet,
+    ):
+        if acces_recrutement_complet(request, view):
+            return True
+
+        profil = get_hr_profile(request)
+
         return bool(
             profil
-            and profil.is_active
-            and (
-                profil.is_director
-                or getattr(
-                    profil,
-                    "perm_recruitment_validate",
-                    False,
-                )
-            )
+            and objet.candidat.redacteurs_compte_rendu
+            .filter(pk=profil.pk)
+            .exists()
         )
 
 
+class PermissionDemandeRecrutement(BasePermission):
+    """
+    Permission réservée aux demandes de recrutement.
+
+    Lecture :
+    perm_recruitment_requests_read.
+
+    Écriture :
+    perm_recruitment_requests_write.
+
+    Les anciennes permissions recruitment_read/write
+    restent acceptées afin de préserver les accès existants.
+    """
+
+    message = (
+        "Vous n’avez pas la permission "
+        "d’accéder aux demandes de recrutement."
+    )
+
+    def has_permission(self, request, view):
+        if is_service_request(request):
+            return True
+
+        profil = get_hr_profile(request)
+
+        if not profil or not profil.is_active:
+            return False
+
+        if profil.is_director:
+            return True
+
+        if request.method in SAFE_METHODS:
+            return bool(
+                profil.has_perm(
+                    "recruitment_requests_read"
+                )
+                or profil.has_perm(
+                    "recruitment_read"
+                )
+            )
+
+        return bool(
+            profil.has_perm(
+                "recruitment_requests_write"
+            )
+            or profil.has_perm(
+                "recruitment_write"
+            )
+        )
+
+    def has_object_permission(
+        self,
+        request,
+        view,
+        objet,
+    ):
+        return self.has_permission(
+            request,
+            view,
+        )
+    
 class PermissionDirecteurRecrutement(
     BasePermission
 ):
@@ -144,14 +275,91 @@ class PermissionProprietaireDemande(
             return True
 
         if request.method in SAFE_METHODS:
-            return profil.has_perm(
-                "recruitment_read"
+            return bool(
+                profil.has_perm(
+                    "recruitment_requests_read"
+                )
+                or profil.has_perm(
+                    "recruitment_read"
+                )
             )
 
-        return bool(
+        peut_modifier = bool(
             profil.has_perm(
+                "recruitment_requests_write"
+            )
+            or profil.has_perm(
                 "recruitment_write"
             )
-            and objet.demandeur_id
-            == profil.id
         )
+
+        return bool(
+            peut_modifier
+            and objet.demandeur_id == profil.id
+        )
+
+
+def utilisateurs_voir_tout():
+    """
+    Identifiants (séparés par des virgules) qui voient tous les
+    recrutements, sans notifications ni droit de validation :
+    variable RECRUTEMENT_VOIR_TOUT du .env.
+    Solution provisoire : à remplacer par une permission dans le
+    profil RH lors du déploiement du module Transport.
+    """
+    import os
+
+    return {
+        nom.strip().lower()
+        for nom in os.environ.get("RECRUTEMENT_VOIR_TOUT", "").split(",")
+        if nom.strip()
+    }
+
+
+def voit_tous_les_recrutements(profil):
+    """
+    Directeur, responsable du recrutement, valideurs et utilisateurs
+    de RECRUTEMENT_VOIR_TOUT : accès à toutes les demandes de
+    recrutement.
+    """
+    return bool(
+        profil.is_director
+        or profil.is_recruitment_responsible
+        or getattr(profil, "perm_recruitment_validate", False)
+        or (profil.username or "").strip().lower() in utilisateurs_voir_tout()
+    )
+
+
+def filtrer_perimetre_recrutement(request, queryset, prefixe=""):
+    """
+    Limite les recrutements au périmètre de l'utilisateur :
+    les demandes qu'il a créées et celles de son département.
+    « prefixe » : chemin vers la demande (ex : "demande__").
+    """
+    from django.db.models import Q
+
+    if is_service_request(request):
+        return queryset
+
+    profil = get_hr_profile(request)
+
+    if not profil:
+        return queryset.none()
+
+    if voit_tous_les_recrutements(profil):
+        return queryset
+
+    condition = Q(**{f"{prefixe}demandeur": profil})
+
+    departement = profil.department
+
+    if departement:
+        # Le département de la demande est retrouvé par son nom dans
+        # le site : on compare donc le nom et le site.
+        condition |= Q(**{f"{prefixe}departement": departement})
+        condition |= Q(**{
+            f"{prefixe}departement__name__iexact": departement.name,
+            f"{prefixe}departement__factory_id": departement.factory_id,
+        })
+
+    return queryset.filter(condition).distinct()

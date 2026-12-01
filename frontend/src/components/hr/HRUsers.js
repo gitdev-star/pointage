@@ -18,18 +18,28 @@ import { useHRAuth } from "../../contexts/HRAuthContext";
 
 // ── Modules & permissions, mirrored from HRProfile model ──────────────
 const MODULES = [
-  { key: "employees",    label: "Employés",       perms: ["read", "write", "delete"] },
+  { key: "employees",    label: "Employés",       perms: ["read", "write", "delete", "bank_write"] },
   { key: "payroll",      label: "Paie",           perms: ["read", "write", "validate"] },
   { key: "leaves",       label: "Congés",         perms: ["read", "write", "approve"] },
   { key: "reports",      label: "Rapports",       perms: ["read"] },
   { key: "shifts",       label: "Horaires",       perms: ["read", "write"] },
-  { key: "recruitment",  label: "Recrutement",    perms: ["read", "write"] },
+  {
+    key: "recruitment_requests",
+    label: "Demandes de recrutement",
+    perms: ["read", "write"],
+  },
+  {
+    key: "recruitment",
+    label: "Processus de recrutement",
+    perms: ["read", "write", "validate"],
+  },
   { key: "contracts",    label: "Contrats",       perms: ["read", "write", "delete"] },
   { key: "sanctions",    label: "Sanctions",      perms: ["read", "write"] },
   { key: "retraite",     label: "Retraite",       perms: ["read", "write"] },
   { key: "pay_events",   label: "Événements paie",perms: ["read", "write"] },
   { key: "alerts",       label: "Alertes",        perms: ["read", "write"] },
   { key: "organisation", label: "Organisation",   perms: ["read", "write"] },
+  { key: "classification", label: "Classification", perms: ["read", "write"] },
   { key: "hr_events",    label: "Événements RH",  perms: ["read", "write"] },
   { key: "transport",    label: "Transport",           perms: ["read", "write"] },
   { key: "cantine",      label: "Cantine",             perms: ["read", "write"] },
@@ -45,14 +55,32 @@ const STANDALONE_PERMS = [
   { field: "perm_hr_users_manage", label: "Gestion des utilisateurs RH" },
 ];
 
-const PERM_LABELS = { read: "Lecture", write: "Écriture", delete: "Suppression", validate: "Validation", approve: "Approbation" };
+const PERM_LABELS = { read: "Lecture", write: "Écriture", delete: "Suppression", validate: "Validation", approve: "Approbation", bank_write: "Modifier compte bancaire" };
 
 const buildPermFieldName = (moduleKey, perm) => `perm_${moduleKey}_${perm}`;
 
 const EMPTY_PERM_FORM = () => {
-  const form = { is_director: false, is_active: true };
-  MODULES.forEach(m => m.perms.forEach(p => { form[buildPermFieldName(m.key, p)] = false; }));
-  STANDALONE_PERMS.forEach(p => { form[p.field] = false; });
+  const form = {
+    is_director: false,
+    is_active: true,
+    is_recruitment_responsible: false,
+  };
+
+  MODULES.forEach((module) =>
+    module.perms.forEach((permission) => {
+      form[
+        buildPermFieldName(
+          module.key,
+          permission
+        )
+      ] = false;
+    })
+  );
+
+  STANDALONE_PERMS.forEach((permission) => {
+    form[permission.field] = false;
+  });
+
   return form;
 };
 
@@ -153,6 +181,10 @@ export default function HRUsers() {
   const openEdit = (profile) => {
     const form = EMPTY_PERM_FORM();
     form.is_director = !!profile.is_director;
+form.is_recruitment_responsible =
+  Boolean(
+    profile.is_recruitment_responsible
+  );
     form.is_active   = !!profile.is_active;
     form.factory     = profile.factory    || "";
     form.department  = profile.department || "";
@@ -180,7 +212,13 @@ export default function HRUsers() {
   const handleSaveRole = async () => {
     setSaving(true);
     try {
-      const payload = { is_active: permForm.is_active, is_director: permForm.is_director };
+      const payload = {
+  is_active: permForm.is_active,
+  is_director: permForm.is_director,
+
+  is_recruitment_responsible:
+    permForm.is_recruitment_responsible,
+};
       if (permForm.factory)    payload.factory    = permForm.factory;
       if (permForm.department) payload.department = permForm.department;
       MODULES.forEach(m => m.perms.forEach(p => {
@@ -398,6 +436,30 @@ export default function HRUsers() {
                 onChange={e => setPermForm(p => ({ ...p, is_director: e.target.checked }))} />}
               label={permForm.is_director ? "Directeur RH (accès total)" : "Directeur RH"}
             />
+
+<FormControlLabel
+  control={
+    <Switch
+      checked={
+        permForm
+          .is_recruitment_responsible
+      }
+      onChange={(event) =>
+        setPermForm((previous) => ({
+          ...previous,
+
+          is_recruitment_responsible:
+            event.target.checked,
+        }))
+      }
+    />
+  }
+  label={
+    permForm.is_recruitment_responsible
+      ? "Responsable du recrutement � re�oit les notifications"
+      : "D�signer comme responsable du recrutement"
+  }
+/>
 
             {!permForm.is_director && (
               <>
