@@ -272,6 +272,9 @@ def main():
     end = a.date or (datetime.now(TZ).date() - timedelta(days=1))
     dsn = os.environ["DATABASE_URL"].replace("+asyncpg", "").replace("+psycopg2", "")
     conn = psycopg2.connect(dsn)
+    # ecriture : base propre au microservice (a defaut : meme base qu'avant)
+    wdsn = os.environ.get("INSIGHTS_DATABASE_URL", "").replace("+asyncpg", "").replace("+psycopg2", "") or dsn
+    wconn = conn if wdsn == dsn else psycopg2.connect(wdsn)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             for i in range(a.days - 1, -1, -1):
@@ -280,12 +283,15 @@ def main():
                 for r in rows:
                     print(f"[{r['d']}] {r['severity']:<8} {r['rule']:<20} {r['scope_value'] or '-':<16} {r['message']}")
                 if not a.dry_run:
-                    for r in rows:
-                        cur.execute(UPSERT, {**r, "payload": Json(r["payload"])})
+                    with wconn.cursor() as wcur:
+                        for r in rows:
+                            wcur.execute(UPSERT, {**r, "payload": Json(r["payload"])})
         if not a.dry_run:
-            conn.commit()
+            wconn.commit()
     finally:
         conn.close()
+        if wconn is not conn:
+            wconn.close()
 
 
 if __name__ == "__main__":
