@@ -262,6 +262,19 @@ services:
     restart: unless-stopped     
 
   # ── Cron ─────────────────────────────────────────────────────────────────────
+  analytics:
+    build:
+      context: ./analytics_service
+    container_name: analytics
+    restart: unless-stopped
+    networks:
+      - pointage_net
+    environment:
+      - ANALYTICS_DATABASE_URL=postgresql+asyncpg://${ANALYTICS_DB_USER}:${ANALYTICS_DB_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${ANALYTICS_DB_NAME}
+      - SERVICE_INTERNAL_KEY=${SERVICE_INTERNAL_KEY}
+    expose:
+      - "8010"
+
   cron:
     build:
       context: .

@@ -1,20 +1,36 @@
+import os
 from datetime import date
 from typing import Literal, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import text
 
 from app.auth.django_auth import get_current_user
-from app.database import engine
+
+ANALYTICS_URL = os.getenv("ANALYTICS_URL", "http://analytics:8010")
+SERVICE_KEY = os.environ["SERVICE_INTERNAL_KEY"]
 
 router = APIRouter(prefix="/api/insights", tags=["insights"], dependencies=[Depends(get_current_user)])
-
-ORDER = "CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id"
 
 
 class StatusUpdate(BaseModel):
     status: Literal["new", "seen", "resolved", "false_positive"]
+
+
+async def _analytics(method: str, path: str, **kwargs):
+    """Relaie la requête vers le microservice d'analyse (clé de service entre services)."""
+    try:
+        async with httpx.AsyncClient(base_url=ANALYTICS_URL, timeout=10,
+                                     headers={"X-Service-Key": SERVICE_KEY}) as client:
+            r = await client.request(method, path, **kwargs)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Analytics service unavailable")
+    if r.status_code == 404:
+        raise HTTPException(status_code=404, detail="Insight not found")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail="Analytics service error")
+    return r.json()
 
 
 @router.get("")
@@ -25,44 +41,16 @@ async def list_insights(
     status: Optional[str] = None,
     limit: int = Query(200, le=1000),
 ):
-    sql = text(f"""
-        SELECT id, insight_date, kind, rule, severity, scope_type, scope_value,
-               title, message, payload, status, created_at
-        FROM insights
-        WHERE insight_date = COALESCE(CAST(:d AS date), (SELECT max(insight_date) FROM insights))
-          AND (CAST(:kind AS text) IS NULL OR kind = :kind)
-          AND (CAST(:severity AS text) IS NULL OR severity = :severity)
-          AND (CAST(:status AS text) IS NULL OR status = :status)
-        ORDER BY {ORDER}
-        LIMIT :limit
-    """)
-    async with engine.connect() as conn:
-        res = await conn.execute(sql, {"d": on, "kind": kind, "severity": severity,
-                                       "status": status, "limit": limit})
-        return [dict(r) for r in res.mappings().all()]
+    params = {"date": on.isoformat() if on else None, "kind": kind, "severity": severity,
+              "status": status, "limit": limit}
+    return await _analytics("GET", "/insights", params={k: v for k, v in params.items() if v is not None})
 
 
 @router.get("/unread-count")
 async def unread_count():
-    sql = text("""
-        SELECT severity, count(*) AS n FROM insights
-        WHERE status = 'new' AND severity <> 'info'
-          AND insight_date >= CURRENT_DATE - 7
-        GROUP BY severity
-    """)
-    async with engine.connect() as conn:
-        res = await conn.execute(sql)
-        counts = {r["severity"]: r["n"] for r in res.mappings().all()}
-    return {"critical": counts.get("critical", 0), "warning": counts.get("warning", 0),
-            "total": sum(counts.values())}
+    return await _analytics("GET", "/insights/unread-count")
 
 
 @router.patch("/{insight_id}")
 async def update_status(insight_id: int, body: StatusUpdate):
-    sql = text("UPDATE insights SET status = :s, updated_at = now() WHERE id = :id RETURNING id, status")
-    async with engine.begin() as conn:
-        res = await conn.execute(sql, {"s": body.status, "id": insight_id})
-        row = res.mappings().first()
-    if not row:
-        raise HTTPException(status_code=404, detail="Insight not found")
-    return dict(row)
+    return await _analytics("PATCH", f"/insights/{insight_id}", json={"status": body.status})
