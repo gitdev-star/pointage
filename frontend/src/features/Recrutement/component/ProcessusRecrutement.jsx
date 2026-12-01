@@ -1043,7 +1043,7 @@ useEffect(() => {
                       </th>
 
                       <th className="px-5 py-4">
-                        Commentaire de blocage
+                        Blocage
                       </th>
 
                     </tr>
