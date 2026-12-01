@@ -306,6 +306,12 @@ jobs:
 
 
 
+      - name: Collector routing check (nginx -> collector)
+        run: |
+          curl -sf "http://localhost/iclock/cdata?SN=CI_ROUTING_CHECK&options=all" | grep -q ATTLOGStamp
+          docker compose logs --since 2m collector | grep -q "Handshake SN=CI_ROUTING_CHECK"
+          curl -skf https://localhost/api/fastapi/devices/status -o /dev/null
+
       - name: HRProfile Sync Integration (django_auth -> django-hr)
         run: |
           docker compose exec -T django-auth \
