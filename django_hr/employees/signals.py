@@ -10,6 +10,7 @@ from .models import Factory, Department, Section, Employee
 from alerts.email_utils import notify_resiliation
 
 ATTENDANCE_SERVICE_URL = getattr(settings, "ATTENDANCE_SERVICE_URL", "http://localhost:8000")
+COLLECTOR_SERVICE_URL = getattr(settings, "COLLECTOR_SERVICE_URL", ATTENDANCE_SERVICE_URL)
 
 
 # --------------------------------------------------
@@ -76,7 +77,7 @@ def employee_termination_signal(sender, instance, created, **kwargs):
     if instance.device_user_id:
         try:
             resp = requests.delete(
-                f"{ATTENDANCE_SERVICE_URL}/devices/users/{instance.device_user_id}",
+                f"{COLLECTOR_SERVICE_URL}/devices/users/{instance.device_user_id}",
                 headers={"X-Service-Key": os.getenv("SERVICE_INTERNAL_KEY")},
                 timeout=60,  # safety net; real fix: parallelize device calls in FastAPI (device_admin.py)
             )
