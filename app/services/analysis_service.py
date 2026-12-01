@@ -268,47 +268,6 @@ def _analyze_day(row, rules: ScheduleRules) -> DayRecord:
         hours_worked = min(raw_hours, rules.standard_work_hours)
 
     # ── Overtime ──────────────────────────────────────────────────────────
-    #
-    # Overtime threshold = standard_end_dt + 29 min
-    #   (standard_end_dt is already shifted forward for late employees)
-    #
-    # Overtime = departure − standard_end_dt  (when departure ≥ threshold)
-    #
-    # Examples (default schedule 07:30 / 16:30 / 9h):
-    #
-    #   Arrives 07:06 (early), leaves 17:31
-    #     effective_work_start = 07:30  (clamped)
-    #     standard_end         = 16:30  (fixed, not late)
-    #     threshold            = 16:59
-    #     hours_worked         = 17:31 − 07:30 = 10h01 → capped at 9h
-    #     overtime             = 17:31 − 16:30 = 1h01  ✓
-    #
-    #   Arrives 07:30 (on-time), leaves 17:31
-    #     effective_work_start = 07:30
-    #     standard_end         = 16:30
-    #     threshold            = 16:59
-    #     hours_worked         = 17:31 − 07:30 = 10h01 → capped at 9h
-    #     overtime             = 17:31 − 16:30 = 1h01  ✓
-    #
-    #   Arrives 07:45 (late), leaves 17:31
-    #     effective_work_start = 07:45
-    #     standard_end         = 07:45 + 9h = 16:45
-    #     threshold            = 17:14
-    #     hours_worked         = 17:31 − 07:45 = 9h46 → capped at 9h
-    #     overtime             = 17:31 − 16:45 = 0h46  ✓
-    #
-    #   Arrives 08:00 (late), leaves 17:31
-    #     effective_work_start = 08:00
-    #     standard_end         = 08:00 + 9h = 17:00
-    #     threshold            = 17:29
-    #     hours_worked         = 17:31 − 08:00 = 9h31 → capped at 9h
-    #     overtime             = 17:31 − 17:00 = 0h31  ✓
-    #
-    #   Arrives 07:30, leaves 16:50
-    #     standard_end         = 16:30
-    #     threshold            = 16:59
-    #     16:50 < 16:59 → no overtime  ✓
-    #
     overtime_hours = 0.0
     if arrival and departure:
         overtime_threshold_dt = standard_end_dt + timedelta(minutes=OVERTIME_MIN_MINUTES)
