@@ -8,11 +8,8 @@ from app.database import init_db
 from app.routers import attendance_routes, hr_routes
 from app.routers.late_report import router as late_report_router
 from app.routers.overtime_report import router as overtime_report_router
-from app.routers.devices import router as devices_router
 import sentry_sdk
 from sentry_sdk.integrations.fastapi import FastApiIntegration
-from app.routers import adms_routes
-from app.routers import device_admin_routes
 from app.routers.insights_routes import router as insights_router
 
 
@@ -98,9 +95,6 @@ except Exception:
     import logging
     logging.getLogger(__name__).exception("AI assistant disabled")
 app.include_router(overtime_report_router)
-app.include_router(devices_router)
-app.include_router(adms_routes.router)
-app.include_router(device_admin_routes.router)
 app.include_router(insights_router)
 
 @app.get("/")
