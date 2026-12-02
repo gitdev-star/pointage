@@ -1,3 +1,4 @@
+# ruff: noqa: F841
 #diagnose_device_time.py
 """
 Focused diagnostic for a SINGLE ZKTeco device that silently ignores

@@ -77,7 +77,7 @@ jobs:
         run: |
           bandit -r django_auth/ -x django_auth/tests,django_auth/venv -f screen
           bandit -r django_hr/ -x django_hr/tests,django_hr/venv -f screen
-          bandit -r main.py sync_service.py app/ -f screen
+          bandit -r main.py app/ device_sync_service/ -f screen
 
       - name: FastAPI unit tests
         run: |
@@ -156,8 +156,8 @@ jobs:
       - name: Install ruff
         run: python -m pip install ruff
 
-      - name: Lint FastAPI + sync_service
-        run: ruff check main.py sync_service.py app/ collector/
+      - name: Lint FastAPI + sync service
+        run: ruff check main.py app/ collector/ device_sync_service/
 
       - name: Lint django_auth
         run: ruff check django_auth --exclude django_auth/venv,django_auth/tests

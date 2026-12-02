@@ -1,13 +1,14 @@
+# ruff: noqa: E501
 #sync_device_time.py
 """
 Synchronize the onboard clock of every active ZKTeco device to match
 the correct time on the database server.
 
 Time source: SELECT NOW() from Postgres directly — same source
-sync_service.py uses, so manual runs always match the automated service.
+main.py uses, so manual runs always match the automated service.
 
 Device list: fetched live from the Django API via fetch_active_devices()
-(sync_service.py) — no hardcoded devices, always reflects current state.
+(main.py) — no hardcoded devices, always reflects current state.
 
 Write strategy: plain set_time() is tried first, on a fresh connection.
 If that doesn't stick, a SECOND fresh connection is opened and the write
@@ -17,7 +18,7 @@ after a failed write was found to make even a normally-working strategy
 silently fail — so each attempt always starts from a clean session.
 
 Contention warning: this script runs as a SEPARATE OS PROCESS from the
-`sync` service (sync_service.py / attendance_sync container), which is
+`sync` service (main.py / attendance_sync container), which is
 continuously connecting to the same devices. ZK devices only support one
 active session at a time, so running both concurrently can make writes
 silently fail on whichever process loses the race for a given device --
@@ -28,13 +29,13 @@ pushed data recently (DeviceSyncState.last_push_at) as a proxy for
 "the sync service looks active right now" and warns loudly if so.
 Use --force to proceed anyway, or stop the service first:
     docker compose stop sync
-    docker exec -it fastapi python sync_device_time.py
+    docker compose run --rm sync python sync_device_time.py
     docker compose start sync
 
-Usage (inside the fastapi container, or wherever pyzk + device network
+Usage (inside the attendance_sync container, or wherever pyzk + device network
 access is available):
-    docker cp sync_device_time.py fastapi:/app/sync_device_time.py
-    docker exec -it fastapi python sync_device_time.py [--force]
+    docker cp sync_device_time.py attendance_sync:/app/sync_device_time.py
+    docker exec -it attendance_sync python sync_device_time.py [--force]
 """
 
 import argparse
@@ -48,7 +49,7 @@ from zk import ZK  # same SDK used in zk_reader.py
 TIMEOUT = 10
 # How recently a device must have pushed for us to consider the sync
 # service "active right now" -- mirrors PUSH_ACTIVE_WINDOW in
-# sync_service.py, but here it's used purely as a liveness signal for
+# main.py, but here it's used purely as a liveness signal for
 # the service itself, not per-device push-health.
 SERVICE_ACTIVITY_WINDOW_SECONDS = 180
 
@@ -57,7 +58,7 @@ LOG_PATH = f"/app/time_sync_result_{datetime.now(timezone.utc).strftime('%Y%m%dT
 
 async def get_reference_time() -> datetime:
     """Authoritative time sourced from the database server via SQL NOW() —
-    same source sync_service.py uses, so both stay consistent."""
+    same source main.py uses, so both stay consistent."""
     from app.database import AsyncSessionLocal
     from sqlalchemy import text
 
@@ -70,9 +71,9 @@ async def get_reference_time() -> datetime:
 
 async def get_device_list():
     """Dynamic active-device list, sourced from the same Django API
-    that sync_service.py uses (via fetch_active_devices). No hardcoded fallback —
+    that main.py uses (via fetch_active_devices). No hardcoded fallback —
     if this fails, the run fails loudly instead of silently syncing stale devices."""
-    from sync_service import fetch_active_devices
+    from main import fetch_active_devices
     devices = await fetch_active_devices()
     if not devices:
         raise RuntimeError("No active devices returned from Django API — aborting sync.")
@@ -183,7 +184,7 @@ async def main():
             "fail on some devices due to socket contention (confirmed empirically).\n\n"
             "Recommended: stop the service first, then run this script, then restart it:\n"
             "    docker compose stop sync\n"
-            "    docker exec -it fastapi python sync_device_time.py\n"
+            "    docker compose run --rm sync python sync_device_time.py\n"
             "    docker compose start sync\n\n"
             "Or re-run with --force to proceed anyway (not recommended for a fleet-wide sync).\n"
         )
