@@ -164,6 +164,9 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    networks:
+      - pointage_net
+    restart: unless-stopped
 
   # ── FastAPI (Port 8080) ──────────────────────────────────────────────────────
   reports:
