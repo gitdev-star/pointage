@@ -310,7 +310,11 @@ def _analyze_day(row, rules: ScheduleRules) -> DayRecord:
     #     16:50 < 16:59 → no overtime  ✓
     #
     overtime_hours = 0.0
-    if arrival and departure:
+    if arrival and departure and is_weekend:
+        # Samedi et dimanche : toute la présence compte en heures sup,
+        # de l'arrivée réelle à la sortie, pause 12h-13h retirée.
+        overtime_hours = heures_weekend(arrival, departure, rules)
+    elif arrival and departure:
         overtime_threshold_dt = standard_end_dt + timedelta(minutes=OVERTIME_MIN_MINUTES)
         if departure >= overtime_threshold_dt:
             overtime_seconds = (departure - standard_end_dt).total_seconds()
@@ -354,6 +358,25 @@ def _analyze_day(row, rules: ScheduleRules) -> DayRecord:
 
 
 
+def heures_weekend(arrival: datetime, departure: datetime, rules: ScheduleRules) -> float:
+    """
+    Samedi / dimanche : tout le temps de présence est en heures sup.
+    = sortie − arrivée réelle, moins la partie de la pause déjeuner
+    (12:00-13:00 par défaut) pendant laquelle la personne était présente.
+    Ex. 07:30 → 12:00 = 4h30 ; 07:30 → 16:30 = 9h − 1h = 8h.
+    """
+    if departure <= arrival:
+        return 0.0
+    jour = arrival.date()
+    pause = _overlap_seconds(
+        arrival, departure,
+        datetime.combine(jour, rules.lunch_start),
+        datetime.combine(jour, rules.lunch_end),
+    )
+    secondes = (departure - arrival).total_seconds() - pause
+    return round(max(0.0, secondes / 3600.0), 2)
+
+
 def heures_effectuees(arrival: Optional[datetime], departure: Optional[datetime],
                       rules: ScheduleRules) -> Optional[float]:
     """
@@ -363,6 +386,9 @@ def heures_effectuees(arrival: Optional[datetime], departure: Optional[datetime]
     """
     if not arrival or not departure:
         return None
+    if arrival.weekday() >= 5:
+        # Week-end : mêmes heures que les heures sup (arrivée réelle, pause retirée)
+        return heures_weekend(arrival, departure, rules)
     debut = max(arrival, datetime.combine(arrival.date(), rules.standard_start))
     if departure <= debut:
         return 0.0
