@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-cd /home/github-runner/pointage
+cd /home/ghrunner/pointage
 set -a; . analytics/.env; set +a
 mkdir -p analytics/out
 echo "=== $(date '+%F %T') ===" >> analytics/out/anomaly_ml.log
