@@ -11,7 +11,7 @@ from alerts.models import LateAlertAssignment
 from alerts.email_utils import MONTH_NAMES_FR
 from alerts.overtime_email import format_heures, notify_overtime_report
 
-ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://fastapi:8080")
+ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://reports:8080")
 
 
 def _periode(periode: str, today: date):

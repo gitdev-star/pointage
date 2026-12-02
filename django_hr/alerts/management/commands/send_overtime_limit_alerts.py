@@ -14,7 +14,7 @@ from alerts.email_utils import MONTH_NAMES_FR
 from alerts.models import OvertimeLimitAssignment, OvertimeLimitAlertState
 from alerts.overtime_email import format_heures, notify_overtime_limit_exceeded
 
-ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://fastapi:8080")
+ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://reports:8080")
 
 
 def _full_name(emp):
