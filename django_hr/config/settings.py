@@ -173,7 +173,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ── Internal service URLs ──────────────────────────────
 DJANGO_AUTH_URL = os.environ.get("DJANGO_AUTH_URL", "http://django_auth:8000")
-ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://fastapi:8080")
+ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://reports:8080")
 COLLECTOR_SERVICE_URL = os.environ.get("COLLECTOR_SERVICE_URL", ATTENDANCE_SERVICE_URL)
 
 

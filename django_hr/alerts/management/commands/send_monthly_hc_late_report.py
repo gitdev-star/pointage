@@ -9,7 +9,7 @@ from employees.models import Employee
 from alerts.email_utils import notify_monthly_hc_late_report
 from alerts.models import MonthlyLateReportAssignment
 
-ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://fastapi:8080")
+ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://reports:8080")
 
 MONTH_NAMES = [
     "", "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",

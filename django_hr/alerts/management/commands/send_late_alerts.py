@@ -8,7 +8,7 @@ from employees.models import Employee
 from alerts.models import LateAlertAssignment
 from alerts.email_utils import notify_late_employees
 
-ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://fastapi:8080")
+ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://reports:8080")
 
 
 class Command(BaseCommand):
