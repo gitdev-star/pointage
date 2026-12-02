@@ -52,4 +52,4 @@ django-cors-headers
 ldap3
 whitenoise
 whitenoise
-sentry-sdk
+sentry-sdk==2.73.0
