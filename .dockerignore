@@ -18,7 +18,6 @@ __pycache__
 *.log
 nginx.conf.bak
 pointage_structure.txt
-django_hr/documents/asset
 
 # nested envs and caches (the patterns above only match at the project root)
 **/.venv
