@@ -77,7 +77,7 @@ jobs:
         run: |
           bandit -r django_auth/ -x django_auth/tests,django_auth/venv -f screen
           bandit -r django_hr/ -x django_hr/tests,django_hr/venv -f screen
-          bandit -r main.py sync_service.py app/ -f screen
+          bandit -r main.py app/ device_sync_service/ -f screen
 
       - name: FastAPI unit tests
         run: |
@@ -89,6 +89,12 @@ jobs:
           JWT_SECRET_KEY: ci-test-secret-key-minimum-32-chars-long
           SERVICE_INTERNAL_KEY: ci-test-service-key-minimum-32-chars-long
 
+
+      - name: Collector unit tests
+        working-directory: collector
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
 
       - name: django_auth tests
         working-directory: django_auth
@@ -150,8 +156,8 @@ jobs:
       - name: Install ruff
         run: python -m pip install ruff
 
-      - name: Lint FastAPI + sync_service
-        run: ruff check main.py sync_service.py app/
+      - name: Lint FastAPI + sync service
+        run: ruff check main.py app/ collector/ device_sync_service/
 
       - name: Lint django_auth
         run: ruff check django_auth --exclude django_auth/venv,django_auth/tests
@@ -374,6 +380,8 @@ jobs:
           django-auth \
           react \
           cron \
+          device-watch \
+          collector \
           sync
 
 
@@ -388,6 +396,8 @@ jobs:
           django-auth \
           react \
           cron \
+          device-watch \
+          collector \
           sync
 
 
@@ -453,6 +463,8 @@ jobs:
           django-auth \
           react \
           cron \
+          device-watch \
+          collector \
           sync
 
       - name: Restart services
@@ -463,6 +475,8 @@ jobs:
           django-auth \
           react \
           cron \
+          device-watch \
+          collector \
           sync
 
       - name: Restart nginx
@@ -478,6 +492,10 @@ jobs:
         run: |
           sleep 5
           curl -k -f https://localhost/api/fastapi/health
+
+      - name: Collector health check
+        run: |
+          docker exec collector python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=5)"
 
       - name: JWT secret verification
         run: |
@@ -580,6 +598,14 @@ jobs:
 
           curl -k -f \
           https://localhost/api/fastapi/health
+
+      - name: Collector routing check (nginx -> collector)
+        working-directory: /home/github-runner/pointage
+        run: |
+          sleep 5
+          curl -sf "http://localhost/iclock/cdata?SN=CI_ROUTING_CHECK&options=all" | grep -q ATTLOGStamp
+          docker compose logs --since 2m collector | grep -q "Handshake SN=CI_ROUTING_CHECK"
+          curl -skf https://localhost/api/fastapi/devices/status -o /dev/null
 
 
 

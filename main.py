@@ -8,11 +8,8 @@ from app.database import init_db
 from app.routers import attendance_routes, hr_routes
 from app.routers.late_report import router as late_report_router
 from app.routers.overtime_report import router as overtime_report_router
-from app.routers.devices import router as devices_router
 import sentry_sdk
 from sentry_sdk.integrations.fastapi import FastApiIntegration
-from app.routers import adms_routes
-from app.routers import device_admin_routes
 from app.routers.insights_routes import router as insights_router
 
 
@@ -43,7 +40,7 @@ async def lifespan(app: FastAPI):
     if os.getenv("ENVIRONMENT") != "test":
         await init_db()
         logger.info("✅ Database ready")
-    logger.info("🎯 API is LIVE on :8080 — sync handled by sync_service.py")
+    logger.info("🎯 API is LIVE on :8080 — sync handled by the sync service")
     yield
     logger.info("🛑 API shutting down")
 
@@ -89,18 +86,7 @@ app.include_router(attendance_routes.router, prefix="/attendance")
 app.include_router(hr_routes.router)
 app.include_router(late_report_router)
 
-try:  # AI assistant: a problem here must never stop the HR app from starting
-    from app.routers import ai_assistant
-    app.include_router(ai_assistant.router)
-    from app.routers import ai_conversations
-    app.include_router(ai_conversations.router)
-except Exception:
-    import logging
-    logging.getLogger(__name__).exception("AI assistant disabled")
 app.include_router(overtime_report_router)
-app.include_router(devices_router)
-app.include_router(adms_routes.router)
-app.include_router(device_admin_routes.router)
 app.include_router(insights_router)
 
 @app.get("/")

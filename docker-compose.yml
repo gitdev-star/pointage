@@ -32,6 +32,7 @@ services:
       - django-auth
       - django-hr
       - react
+      - collector
     restart: unless-stopped
 
 
@@ -107,6 +108,7 @@ services:
       - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${HR_DB_NAME}
       - ATTENDANCE_DB_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       - ATTENDANCE_SERVICE_URL=http://fastapi:8080
+      - COLLECTOR_SERVICE_URL=http://collector:8080
       - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
       - DEBUG=${DEBUG}
@@ -185,6 +187,32 @@ services:
       - AI_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
     volumes:
       - ./:/app
+      - ./ssl:/etc/ssl/glitchtip:ro
+    depends_on:
+      django-auth:
+        condition: service_started
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - pointage_net
+    cap_add:
+      - NET_RAW
+    restart: unless-stopped
+
+  # ── Collector (ADMS push receiver + device admin) ────────────────────────────
+  collector:
+    build:
+      context: ./collector
+    container_name: collector
+    env_file: .env
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
+      - DJANGO_AUTH_URL=http://django-auth:8000/api/clockers/
+      - GLITCHTIP_DSN=${GLITCHTIP_DSN_COLLECTOR:-}
+    volumes:
       - ./ssl:/etc/ssl/glitchtip:ro
     depends_on:
       django-auth:
@@ -301,6 +329,7 @@ services:
       - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
       - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
       - SERVICE_INTERNAL_KEY=${SERVICE_INTERNAL_KEY}
+      - COLLECTOR_SERVICE_URL=http://collector:8080
       - GLITCHTIP_DSN=${GLITCHTIP_DSN_CRON}
       - GLITCHTIP_CRON_HEARTBEAT_URL=${GLITCHTIP_CRON_HEARTBEAT_URL}
     volumes:

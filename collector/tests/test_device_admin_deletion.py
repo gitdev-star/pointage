@@ -11,6 +11,8 @@ Place in: tests/integration/test_device_admin_deletion.py
 (adjust import paths below to match your actual test setup / conftest.py)
 """
 
+import os
+
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -21,6 +23,8 @@ from app.services import device_admin
 
 
 client = TestClient(app)
+
+SERVICE_HEADERS = {"X-Service-Key": os.environ["SERVICE_INTERNAL_KEY"]}
 
 
 # ---------------------------------------------------------------------
@@ -133,7 +137,7 @@ class TestDeleteUserEndpoint:
             "app.routers.device_admin_routes.delete_user_from_all_devices",
             return_value=fake_results,
         ):
-            response = client.delete("/devices/users/3445")
+            response = client.delete("/devices/users/3445", headers=SERVICE_HEADERS)
 
         assert response.status_code == 200
         body = response.json()
@@ -145,7 +149,7 @@ class TestDeleteUserEndpoint:
             "app.routers.device_admin_routes.delete_user_from_all_devices",
             return_value={},
         ):
-            response = client.delete("/devices/users/3445")
+            response = client.delete("/devices/users/3445", headers=SERVICE_HEADERS)
 
         assert response.status_code == 200
         assert response.json()["results"] == {}
