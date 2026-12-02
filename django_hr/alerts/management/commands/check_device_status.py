@@ -15,6 +15,7 @@ from accounts.models import HRProfile
 from alerts.models import DeviceAlertState, InAppNotification
 
 ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://fastapi:8080")
+COLLECTOR_SERVICE_URL = os.environ.get("COLLECTOR_SERVICE_URL", ATTENDANCE_SERVICE_URL)
 REMIND_HOURS = float(os.environ.get("DEVICE_ALERT_REMIND_HOURS", "4"))   # repeat reminder while still down
 GROUP_AT = int(os.environ.get("DEVICE_ALERT_GROUP_AT", "3"))             # this many at once -> one grouped notification
 RECHECK_SECONDS = int(os.environ.get("DEVICE_ALERT_RECHECK_SECONDS", "20"))
@@ -26,7 +27,7 @@ def _dur(delta):
 
 
 def _fetch():
-    resp = requests.get(f"{ATTENDANCE_SERVICE_URL}/devices/status", timeout=60)
+    resp = requests.get(f"{COLLECTOR_SERVICE_URL}/devices/status", timeout=60)
     resp.raise_for_status()
     down, up = {}, {}
     for d in resp.json()["devices"]:

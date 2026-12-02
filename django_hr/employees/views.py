@@ -55,6 +55,7 @@ from alerts.email_utils import (
 from accounts.permissions import get_hr_profile
 
 ATTENDANCE_SERVICE_URL = getattr(settings, "ATTENDANCE_SERVICE_URL", "http://localhost:8000")
+COLLECTOR_SERVICE_URL = getattr(settings, "COLLECTOR_SERVICE_URL", ATTENDANCE_SERVICE_URL)
 
 REQUIRED_COLUMNS = [
     "employee_id", "first_name", "last_name",
@@ -324,7 +325,7 @@ def _delete_on_devices(device_user_id):
     """Same call the signal makes, for employees that are already TERMINATED."""
     try:
         resp = requests.delete(
-            f"{ATTENDANCE_SERVICE_URL}/devices/users/{device_user_id}",
+            f"{COLLECTOR_SERVICE_URL}/devices/users/{device_user_id}",
             headers={"X-Service-Key": os.getenv("SERVICE_INTERNAL_KEY")},
             timeout=60,
         )

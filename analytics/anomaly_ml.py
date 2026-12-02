@@ -49,10 +49,15 @@ DO UPDATE SET severity = EXCLUDED.severity, title = EXCLUDED.title, message = EX
 """
 
 
-def connect():
+def connect(var="DATABASE_URL"):
     import psycopg2
-    dsn = os.environ["DATABASE_URL"].replace("+asyncpg", "").replace("+psycopg2", "")
+    dsn = (os.environ.get(var) or os.environ["DATABASE_URL"]).replace("+asyncpg", "").replace("+psycopg2", "")
     return psycopg2.connect(dsn)
+
+
+def connect_insights():
+    """Base propre au microservice d'analyse (table insights) ; a defaut : DATABASE_URL."""
+    return connect("INSIGHTS_DATABASE_URL")
 
 
 def load_device_days(start="2026-01-01"):
@@ -70,7 +75,7 @@ def load_device_days(start="2026-01-01"):
 def load_rule_alerts():
     """Warning/critical alerts of the rule-based job, to compare with the ML flags."""
     try:
-        conn = connect()
+        conn = connect_insights()
         with conn.cursor() as cur:
             cur.execute("SELECT insight_date, rule, scope_type, scope_value FROM insights "
                         "WHERE kind='anomaly' AND severity IN ('warning','critical')")
@@ -181,7 +186,7 @@ def report(test, args):
 
 
 def write_insights(test):
-    conn = connect()
+    conn = connect_insights()
     try:
         with conn.cursor() as cur:
             for _, r in test[test["flag"]].iterrows():

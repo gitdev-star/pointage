@@ -32,6 +32,7 @@ services:
       - django-auth
       - django-hr
       - react
+      - collector
     restart: unless-stopped
 
 
@@ -107,6 +108,7 @@ services:
       - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${HR_DB_NAME}
       - ATTENDANCE_DB_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       - ATTENDANCE_SERVICE_URL=http://fastapi:8080
+      - COLLECTOR_SERVICE_URL=http://collector:8080
       - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
       - DEBUG=${DEBUG}
@@ -200,21 +202,46 @@ services:
       - NET_RAW
     restart: unless-stopped
 
-  # ── Attendance Sync ──────────────────────────────────────────────────────────
-  sync:
+  # ── Collector (ADMS push receiver + device admin) ────────────────────────────
+  collector:
     build:
-      context: .
-      dockerfile: Dockerfiles/fastapi.Dockerfile
-    container_name: attendance_sync
-    command: python sync_service.py
+      context: ./collector
+    container_name: collector
     env_file: .env
     environment:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       - DJANGO_AUTH_URL=http://django-auth:8000/api/clockers/
-      - DJANGO_HR_URL=http://django-hr:8002
-      - GLITCHTIP_DSN=${GLITCHTIP_DSN_SYNC}
+      - GLITCHTIP_DSN=${GLITCHTIP_DSN_COLLECTOR:-}
     volumes:
-      - ./:/app
+      - ./ssl:/etc/ssl/glitchtip:ro
+    depends_on:
+      django-auth:
+        condition: service_started
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - pointage_net
+    cap_add:
+      - NET_RAW
+    restart: unless-stopped
+
+  # ── Attendance Sync ──────────────────────────────────────────────────────────
+  sync:
+    build:
+      context: ./device_sync_service
+    container_name: attendance_sync
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
+      - DJANGO_AUTH_URL=http://django-auth:8000/api/clockers/
+      - LEAVES_AUTO_PERMISSION_URL=http://django-hr:8002/api/leaves/requests/auto-permission/
+      - INTERNAL_SYNC_API_KEY=${INTERNAL_SYNC_API_KEY}
+      - GLITCHTIP_DSN=${GLITCHTIP_DSN_SYNC}
+      - GLITCHTIP_HEARTBEAT_URL=${GLITCHTIP_HEARTBEAT_URL}
+      - TZ=${TZ:-UTC}
+    volumes:
       - ./ssl:/etc/ssl/glitchtip:ro
     depends_on:
       django-auth:
@@ -262,6 +289,19 @@ services:
     restart: unless-stopped     
 
   # ── Cron ─────────────────────────────────────────────────────────────────────
+  analytics:
+    build:
+      context: ./analytics_service
+    container_name: analytics
+    restart: unless-stopped
+    networks:
+      - pointage_net
+    environment:
+      - ANALYTICS_DATABASE_URL=postgresql+asyncpg://${ANALYTICS_DB_USER}:${ANALYTICS_DB_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${ANALYTICS_DB_NAME}
+      - SERVICE_INTERNAL_KEY=${SERVICE_INTERNAL_KEY}
+    expose:
+      - "8010"
+
   cron:
     build:
       context: .
@@ -289,6 +329,7 @@ services:
       - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
       - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
       - SERVICE_INTERNAL_KEY=${SERVICE_INTERNAL_KEY}
+      - COLLECTOR_SERVICE_URL=http://collector:8080
       - GLITCHTIP_DSN=${GLITCHTIP_DSN_CRON}
       - GLITCHTIP_CRON_HEARTBEAT_URL=${GLITCHTIP_CRON_HEARTBEAT_URL}
     volumes:
