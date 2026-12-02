@@ -10,6 +10,8 @@ import {
   Eye,
   FileText,
   Loader2,
+  Lock,
+  RotateCcw,
   Save,
   Send,
   X,
@@ -74,6 +76,7 @@ function creerFormulaireInitial(
 
     avisRH: {
       decision: "",
+      decisionPartie: "",
       commentaire: "",
       nomSignataire: "",
       fonctionSignataire:
@@ -84,6 +87,7 @@ function creerFormulaireInitial(
 
     avisManager: {
       decision: "",
+      decisionPartie: "",
       commentaire: "",
       nomSignataire: "",
       fonctionSignataire: "Manager",
@@ -145,6 +149,9 @@ function convertirCompteRendu(
       decision:
         compteRendu.avis_rh || "",
 
+      decisionPartie:
+        compteRendu.decision_rh || "",
+
       commentaire:
         compteRendu
           .commentaire_rh || "",
@@ -172,6 +179,10 @@ function convertirCompteRendu(
       decision:
         compteRendu
           .avis_manager || "",
+
+      decisionPartie:
+        compteRendu
+          .decision_manager || "",
 
       commentaire:
         compteRendu
@@ -252,8 +263,17 @@ function AvisSection({
   actif,
   onActifChange,
   onChange,
-  lectureSeule,
+  lectureSeule: compteRenduEnvoye,
+  soumise = false,
+  soumiseInfo = "",
+  onSoumettre,
+  onRouvrir,
+  actionEnCours = "",
 }) {
+  // Partie soumise : verrouillée jusqu'à sa réouverture
+  const lectureSeule =
+    compteRenduEnvoye || soumise;
+
   return (
     <section
       className={`
@@ -265,6 +285,13 @@ function AvisSection({
         <h3 className="font-semibold text-slate-900">
           {titre}
         </h3>
+
+        {soumise && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+            <Lock size={13} />
+            Soumise
+          </span>
+        )}
 
         <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
           <input
@@ -322,6 +349,43 @@ function AvisSection({
                 )
               )}
             </select>
+          </div>
+
+          {/* Décision de cette partie : la décision finale est
+              Retenu seulement si toutes les parties disent Retenu */}
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-slate-700">
+              Décision
+              <span className="ml-1 text-red-500">
+                *
+              </span>
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[
+                ["RETENU", "Retenu", "border-emerald-200 bg-emerald-50 text-emerald-800"],
+                ["NON_RETENU", "Non retenu", "border-red-200 bg-red-50 text-red-800"],
+              ].map(([valeur, libelle, classes]) => (
+                <label
+                  key={valeur}
+                  className={`flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm font-semibold ${classes}`}
+                >
+                  <input
+                    type="radio"
+                    value={valeur}
+                    checked={avis.decisionPartie === valeur}
+                    disabled={lectureSeule}
+                    onChange={(event) =>
+                      onChange(
+                        "decisionPartie",
+                        event.target.value
+                      )
+                    }
+                  />
+                  {libelle}
+                </label>
+              ))}
+            </div>
           </div>
 
           <div>
@@ -429,10 +493,78 @@ function AvisSection({
               </div>
             </label>
           </div>
+
+          {/* Soumission de cette partie, indépendante de l'autre */}
+          {!compteRenduEnvoye && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+              <p className="text-xs text-slate-500">
+                {soumise
+                  ? soumiseInfo
+                  : "Une fois soumise, cette partie ne se modifie plus (sauf si vous la rouvrez)."}
+              </p>
+
+              {soumise ? (
+                <button
+                  type="button"
+                  onClick={onRouvrir}
+                  disabled={Boolean(actionEnCours)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50"
+                >
+                  <RotateCcw size={16} />
+                  Modifier ma partie
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSoumettre}
+                  disabled={Boolean(actionEnCours)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  {actionEnCours === "soumission" ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    <Send size={16} />
+                  )}
+                  Soumettre ma partie
+                </button>
+              )}
+            </div>
+          )}
+
+          {compteRenduEnvoye && soumiseInfo && (
+            <p className="border-t border-slate-200 pt-4 text-xs text-slate-500">
+              {soumiseInfo}
+            </p>
+          )}
         </div>
       )}
     </section>
   );
+}
+
+function formatDateHeure(valeur) {
+  if (!valeur) return "";
+
+  return new Intl.DateTimeFormat("fr-FR", {
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(new Date(valeur));
+}
+
+// « Soumise par X le … » pour une partie
+function infoSoumission(compteRendu, partie) {
+  if (!compteRendu?.[`partie_${partie}_soumise`]) {
+    return "";
+  }
+
+  const nom = compteRendu[`soumis_par_${partie}_nom`];
+  const date = formatDateHeure(
+    compteRendu[`date_soumission_${partie}`]
+  );
+
+  return `Soumise${nom ? ` par ${nom}` : ""}${
+    date ? ` le ${date}` : ""
+  }.`;
 }
 
 export default function CompteRenduEntretienCadre({
@@ -666,12 +798,48 @@ export default function CompteRenduEntretienCadre({
         ? form.avisManager.signe
         : false,
 
+    decision_rh:
+      redacteurs.rh
+        ? form.avisRH.decisionPartie
+        : "",
+
+    decision_manager:
+      redacteurs.manager
+        ? form.avisManager.decisionPartie
+        : "",
+
     observation_generale:
       form.observationGenerale,
-
-    decision_finale:
-      form.decisionFinale,
   });
+
+  // Une partie soumise est verrouillée côté serveur : on ne
+  // renvoie pas ses champs.
+  const CHAMPS_PARTIE = {
+    rh: [
+      "redacteur_rh", "avis_rh", "commentaire_rh",
+      "nom_signataire_rh", "fonction_signataire_rh",
+      "date_signature_rh", "signe_rh", "decision_rh",
+    ],
+    manager: [
+      "redacteur_manager", "avis_manager", "commentaire_manager",
+      "nom_signataire_manager", "fonction_signataire_manager",
+      "date_signature_manager", "signe_manager", "decision_manager",
+    ],
+  };
+
+  const payloadSansPartiesSoumises = () => {
+    const payload = construirePayload();
+
+    Object.entries(CHAMPS_PARTIE).forEach(
+      ([partie, champs]) => {
+        if (compteRendu?.[`partie_${partie}_soumise`]) {
+          champs.forEach((champ) => delete payload[champ]);
+        }
+      }
+    );
+
+    return payload;
+  };
 
   const enregistrerBrouillon =
     async () => {
@@ -691,7 +859,7 @@ export default function CompteRenduEntretienCadre({
 
       try {
         const payload =
-          construirePayload();
+          payloadSansPartiesSoumises();
 
         let resultat;
 
@@ -738,6 +906,7 @@ export default function CompteRenduEntretienCadre({
   ) => {
     if (
       !avis.decision ||
+      !avis.decisionPartie ||
       !avis.commentaire.trim() ||
       !avis.nomSignataire.trim() ||
       !avis.fonctionSignataire.trim() ||
@@ -745,7 +914,7 @@ export default function CompteRenduEntretienCadre({
       !avis.signe
     ) {
       setErreur(
-        `${libelle} doit être complété et signé.`
+        `${libelle} doit être complété (avis, décision, compte rendu écrit) et signé.`
       );
 
       return false;
@@ -754,152 +923,78 @@ export default function CompteRenduEntretienCadre({
     return true;
   };
 
-  const verifierFormulaire = () => {
-    if (
-      !redacteurs.rh &&
-      !redacteurs.manager
-    ) {
-      setErreur(
-        "Sélectionnez au moins un rédacteur."
-      );
-      return false;
+  // Soumission d'une partie : enregistre le brouillon, puis
+  // soumet la partie. Le serveur envoie le compte rendu au DRH
+  // dès que toutes les parties qui participent sont soumises.
+  const soumettrePartie = async (partie) => {
+    const libelle =
+      partie === "rh" ? "L’avis RH" : "L’avis Manager";
+    const avis =
+      partie === "rh" ? form.avisRH : form.avisManager;
+
+    if (!verifierAvis(avis, libelle)) {
+      return;
     }
 
-    // Profil professionnel retiré : le CV du candidat est
-    // joint à la planification de l'entretien.
+    setActionEnCours("soumission");
+    setErreur("");
+    setMessage("");
 
-    if (!form.decisionFinale) {
-      setErreur(
-        "Sélectionnez la décision finale."
-      );
-      return false;
-    }
+    try {
+      const payload = payloadSansPartiesSoumises();
 
-    if (
-      redacteurs.rh &&
-      !verifierAvis(
-        form.avisRH,
-        "L’avis RH"
-      )
-    ) {
-      return false;
-    }
-
-    if (
-      redacteurs.manager &&
-      !verifierAvis(
-        form.avisManager,
-        "L’avis Manager"
-      )
-    ) {
-      return false;
-    }
-
-    return true;
-  };
-
-  const validerEtEnvoyer =
-    async () => {
-      console.log(
-        "[Compte rendu] Clic sur Valider et envoyer",
-        {
-          candidatId: candidat?.id,
-          compteRenduId: compteRendu?.id || null,
-        }
-      );
-
-      if (!candidat?.id) {
-        setErreur(
-          "Le candidat associé au compte rendu est introuvable."
-        );
-        return;
-      }
-
-      if (!verifierFormulaire()) {
-        console.warn(
-          "[Compte rendu] Le formulaire est incomplet."
-        );
-        return;
-      }
-
-      setActionEnCours("envoi");
-      setErreur("");
-      setMessage("");
-
-      try {
-        const payload =
-          construirePayload();
-
-        console.log(
-          "[Compte rendu] Enregistrement du compte rendu :",
-          payload
-        );
-
-        let brouillon;
-
-        if (compteRendu?.id) {
-          brouillon =
-            await recrutementApi
-              .modifierCompteRenduCadre(
-                compteRendu.id,
-                payload
-              );
-        } else {
-          brouillon =
-            await recrutementApi
-              .creerCompteRenduCadre(
-                payload
-              );
-        }
-
-        console.log(
-          "[Compte rendu] Compte rendu enregistré :",
-          brouillon
-        );
-
-        const resultat =
-          await recrutementApi
-            .validerEtEnvoyerCompteRenduCadre(
-              brouillon.id,
-              form.decisionFinale
-            );
-
-        console.log(
-          "[Compte rendu] Réponse de l’envoi au DRH :",
-          resultat
-        );
-
-        const compteRenduFinal =
-          resultat.compte_rendu ||
-          brouillon;
-
-        setCompteRendu(
-          compteRenduFinal
-        );
-
-        setMessage(
-          resultat.message ||
-            "Le compte rendu a été envoyé au DRH."
-        );
-
-        onSaved?.(
-          compteRenduFinal
-        );
-      } catch (error) {
-        console.error(
-          "[Compte rendu] Erreur :",
-          error.response?.data || error
-        );
-
-        setErreur(
-          recrutementApi.extraireErreur(
-            error
+      const brouillon = compteRendu?.id
+        ? await recrutementApi.modifierCompteRenduCadre(
+            compteRendu.id,
+            payload
           )
+        : await recrutementApi.creerCompteRenduCadre(
+            payload
+          );
+
+      const resultat =
+        await recrutementApi.soumettrePartieCompteRendu(
+          brouillon.id,
+          partie
         );
-      } finally {
-        setActionEnCours("");
-      }
-    };
+
+      const compteRenduFinal =
+        resultat.compte_rendu || brouillon;
+
+      setCompteRendu(compteRenduFinal);
+      setMessage(resultat.message || "Partie soumise.");
+      onSaved?.(compteRenduFinal);
+    } catch (error) {
+      setErreur(
+        recrutementApi.extraireErreur(error)
+      );
+    } finally {
+      setActionEnCours("");
+    }
+  };
+
+  const rouvrirPartie = async (partie) => {
+    setActionEnCours("reouverture");
+    setErreur("");
+    setMessage("");
+
+    try {
+      const resultat =
+        await recrutementApi.rouvrirPartieCompteRendu(
+          compteRendu.id,
+          partie
+        );
+
+      setCompteRendu(resultat.compte_rendu);
+      setMessage(resultat.message || "Partie rouverte.");
+    } catch (error) {
+      setErreur(
+        recrutementApi.extraireErreur(error)
+      );
+    } finally {
+      setActionEnCours("");
+    }
+  };
 
   const telechargerCv =
     async () => {
@@ -1101,6 +1196,11 @@ const formulaireApercu = useMemo(
               avis={form.avisRH}
               actif={redacteurs.rh}
               lectureSeule={lectureSeule}
+              soumise={Boolean(compteRendu?.partie_rh_soumise)}
+              soumiseInfo={infoSoumission(compteRendu, "rh")}
+              onSoumettre={() => soumettrePartie("rh")}
+              onRouvrir={() => rouvrirPartie("rh")}
+              actionEnCours={actionEnCours}
               onActifChange={(valeur) =>
                 setRedacteurs(
                   (precedent) => ({
@@ -1124,6 +1224,11 @@ const formulaireApercu = useMemo(
               avis={form.avisManager}
               actif={redacteurs.manager}
               lectureSeule={lectureSeule}
+              soumise={Boolean(compteRendu?.partie_manager_soumise)}
+              soumiseInfo={infoSoumission(compteRendu, "manager")}
+              onSoumettre={() => soumettrePartie("manager")}
+              onRouvrir={() => rouvrirPartie("manager")}
+              actionEnCours={actionEnCours}
               onActifChange={(valeur) =>
                 setRedacteurs(
                   (precedent) => ({
@@ -1161,56 +1266,31 @@ const formulaireApercu = useMemo(
             />
           </section>
 
+          {/* Décision finale : calculée à partir des parties */}
           <section className="rounded-xl border border-slate-200 bg-white p-5">
             <h2 className="font-semibold text-slate-900">
               Décision finale
             </h2>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-                <input
-                  type="radio"
-                  value="RETENU"
-                  checked={
-                    form.decisionFinale ===
-                    "RETENU"
-                  }
-                  disabled={lectureSeule}
-                  onChange={(event) =>
-                    modifierChamp(
-                      "decisionFinale",
-                      event.target.value
-                    )
-                  }
-                />
-
-                <span className="font-semibold text-emerald-800">
-                  Favorable / Retenu
-                </span>
-              </label>
-
-              <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-red-200 bg-red-50 p-4">
-                <input
-                  type="radio"
-                  value="NON_RETENU"
-                  checked={
-                    form.decisionFinale ===
-                    "NON_RETENU"
-                  }
-                  disabled={lectureSeule}
-                  onChange={(event) =>
-                    modifierChamp(
-                      "decisionFinale",
-                      event.target.value
-                    )
-                  }
-                />
-
-                <span className="font-semibold text-red-800">
-                  Non favorable / Non retenu
-                </span>
-              </label>
-            </div>
+            {lectureSeule && compteRendu?.decision_finale ? (
+              <p
+                className={`mt-3 inline-flex rounded-lg border px-4 py-2 font-semibold ${
+                  compteRendu.decision_finale === "RETENU"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-800"
+                }`}
+              >
+                {compteRendu.decision_finale_libelle}
+              </p>
+            ) : (
+              <p className="mt-2 text-sm text-slate-600">
+                Calculée automatiquement quand toutes les parties
+                sont soumises : <strong>Retenu</strong> seulement si
+                toutes les parties ont choisi Retenu, sinon{" "}
+                <strong>Non retenu</strong>. Le compte rendu part
+                alors au DRH.
+              </p>
+            )}
           </section>
 
           {/* Rappel du message près des boutons : celui du haut
@@ -1270,28 +1350,6 @@ const formulaireApercu = useMemo(
                   Enregistrer le brouillon
                 </button>
 
-                <button
-                  type="button"
-                  onClick={
-                    validerEtEnvoyer
-                  }
-                  disabled={
-                    Boolean(actionEnCours)
-                  }
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-                >
-                  {actionEnCours ===
-                  "envoi" ? (
-                    <Loader2
-                      size={17}
-                      className="animate-spin"
-                    />
-                  ) : (
-                    <Send size={17} />
-                  )}
-
-                  Valider et envoyer au DRH
-                </button>
               </>
             )}
           </div>

@@ -840,6 +840,23 @@ class CompteRenduEntretienCadreSerializer(
         serializers.SerializerMethodField()
     )
 
+    # Soumission séparée de chaque partie
+    decision_rh_libelle = serializers.CharField(
+        source="get_decision_rh_display",
+        read_only=True,
+    )
+
+    decision_manager_libelle = serializers.CharField(
+        source="get_decision_manager_display",
+        read_only=True,
+    )
+
+    soumis_par_rh_nom = serializers.SerializerMethodField()
+
+    soumis_par_manager_nom = serializers.SerializerMethodField()
+
+    toutes_parties_soumises = serializers.BooleanField(read_only=True)
+
     class Meta:
         model = (
             CompteRenduEntretienCadre
@@ -891,6 +908,22 @@ class CompteRenduEntretienCadreSerializer(
             "date_signature_manager",
             "signe_manager",
 
+            "decision_rh",
+            "decision_rh_libelle",
+            "partie_rh_soumise",
+            "date_soumission_rh",
+            "soumis_par_rh",
+            "soumis_par_rh_nom",
+
+            "decision_manager",
+            "decision_manager_libelle",
+            "partie_manager_soumise",
+            "date_soumission_manager",
+            "soumis_par_manager",
+            "soumis_par_manager_nom",
+
+            "toutes_parties_soumises",
+
             "observation_generale",
             "decision_finale",
             "decision_finale_libelle",
@@ -916,6 +949,13 @@ class CompteRenduEntretienCadreSerializer(
             "reference",
             "poste",
             "statut",
+            "decision_finale",
+            "partie_rh_soumise",
+            "date_soumission_rh",
+            "soumis_par_rh",
+            "partie_manager_soumise",
+            "date_soumission_manager",
+            "soumis_par_manager",
             "cree_par",
             "valide_par",
             "date_validation",
@@ -984,6 +1024,73 @@ class CompteRenduEntretienCadreSerializer(
     ):
         return bool(compte_rendu.pk)
 
+    @staticmethod
+    def _nom_profil(profil):
+        if not profil:
+            return ""
+
+        return (
+            getattr(profil, "nom_complet", "")
+            or getattr(profil, "full_name", "")
+            or getattr(profil, "username", "")
+        )
+
+    def get_soumis_par_rh_nom(self, compte_rendu):
+        return self._nom_profil(compte_rendu.soumis_par_rh)
+
+    def get_soumis_par_manager_nom(self, compte_rendu):
+        return self._nom_profil(compte_rendu.soumis_par_manager)
+
+    # Champs de chaque partie : verrouillés une fois la partie soumise
+    CHAMPS_PARTIE = {
+        "rh": [
+            "redacteur_rh",
+            "avis_rh",
+            "commentaire_rh",
+            "nom_signataire_rh",
+            "fonction_signataire_rh",
+            "date_signature_rh",
+            "signe_rh",
+            "decision_rh",
+        ],
+        "manager": [
+            "redacteur_manager",
+            "avis_manager",
+            "commentaire_manager",
+            "nom_signataire_manager",
+            "fonction_signataire_manager",
+            "date_signature_manager",
+            "signe_manager",
+            "decision_manager",
+        ],
+    }
+
+    def verifier_parties_soumises(self, attrs):
+        """Une partie soumise ne se modifie plus (il faut la rouvrir)."""
+        if not self.instance:
+            return
+
+        libelles = {"rh": "RH", "manager": "Manager"}
+
+        for partie, champs in self.CHAMPS_PARTIE.items():
+            if not getattr(self.instance, f"partie_{partie}_soumise"):
+                continue
+
+            for champ in champs:
+                if (
+                    champ in attrs
+                    and attrs[champ] != getattr(self.instance, champ)
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            champ: (
+                                f"La partie {libelles[partie]} est "
+                                "déjà soumise : rouvrez-la pour "
+                                "la modifier."
+                            )
+                        }
+                    )
+
     def validate_candidat(
         self,
         candidat,
@@ -1039,6 +1146,8 @@ class CompteRenduEntretienCadreSerializer(
         self,
         attrs,
     ):
+        self.verifier_parties_soumises(attrs)
+
         redacteur_rh = attrs.get(
             "redacteur_rh",
             getattr(

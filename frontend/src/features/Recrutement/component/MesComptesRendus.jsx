@@ -248,6 +248,14 @@ export default function MesComptesRendus() {
                       <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
                         {candidat.statut_libelle}
                       </span>
+
+                      {/* Partie soumise, l'autre pas encore */}
+                      {candidat.partie_soumise_par_moi &&
+                        candidat.compte_rendu_statut !== "ENVOYE" && (
+                          <p className="mt-1 text-xs text-emerald-700">
+                            Votre partie est soumise. En attente de l'autre partie.
+                          </p>
+                        )}
                     </td>
 
                     <td className="px-4 py-3 text-right">

@@ -1031,6 +1031,25 @@ def envoyer_compte_rendu_cadre(
         else "Non renseignée"
     )
 
+    # Décision de chaque partie (la finale est Retenu seulement
+    # si toutes les parties ont choisi Retenu)
+    detail_decisions = " · ".join(
+        f"{libelle} : {decision_partie or 'non renseignée'}"
+        for libelle, participe, decision_partie in [
+            (
+                "RH",
+                compte_rendu.redacteur_rh,
+                compte_rendu.get_decision_rh_display(),
+            ),
+            (
+                "Manager",
+                compte_rendu.redacteur_manager,
+                compte_rendu.get_decision_manager_display(),
+            ),
+        ]
+        if participe
+    )
+
     reference = (
         compte_rendu.reference
         or f"CR-{compte_rendu.pk}"
@@ -1047,7 +1066,8 @@ def envoyer_compte_rendu_cadre(
         f"Référence : {reference}\n"
         f"Candidat : {candidat.nom_complet}\n"
         f"Poste : {poste}\n"
-        f"Décision : {decision}\n\n"
+        f"Décision : {decision}\n"
+        f"Décision de chaque partie : {detail_decisions}\n\n"
         "Le compte rendu complet est joint "
         "à  cet e-mail au format PDF."
     )
@@ -1121,6 +1141,15 @@ def envoyer_compte_rendu_cadre(
                   <strong>
                     {escape(decision)}
                   </strong>
+                </td>
+              </tr>
+
+              <tr>
+                <td style="{style_label()}">
+                  Par partie
+                </td>
+                <td style="{style_value()}">
+                  {escape(detail_decisions)}
                 </td>
               </tr>
             </table>

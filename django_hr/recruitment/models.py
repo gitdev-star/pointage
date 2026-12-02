@@ -1797,6 +1797,54 @@ class CompteRenduEntretienCadre(
         )
     )
 
+    # Soumission séparée de chaque partie : chaque intervenant
+    # choisit sa décision et soumet sa partie sans attendre
+    # l'autre. Quand toutes les parties qui participent sont
+    # soumises, le compte rendu part automatiquement au DRH.
+    decision_rh = models.CharField(
+        max_length=20,
+        choices=DecisionFinale.choices,
+        blank=True,
+        default="",
+    )
+
+    partie_rh_soumise = models.BooleanField(default=False)
+
+    date_soumission_rh = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    soumis_par_rh = models.ForeignKey(
+        "accounts.HRProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="comptes_rendus_cadres_parties_rh",
+    )
+
+    decision_manager = models.CharField(
+        max_length=20,
+        choices=DecisionFinale.choices,
+        blank=True,
+        default="",
+    )
+
+    partie_manager_soumise = models.BooleanField(default=False)
+
+    date_soumission_manager = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    soumis_par_manager = models.ForeignKey(
+        "accounts.HRProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="comptes_rendus_cadres_parties_manager",
+    )
+
     observation_generale = (
         models.TextField(
             blank=True,
@@ -1940,6 +1988,12 @@ class CompteRenduEntretienCadre(
                 "L’avis RH doit être signé."
             )
 
+        if not self.decision_rh:
+            erreurs["decision_rh"] = (
+                "Choisissez la décision RH : "
+                "Retenu ou Non retenu."
+            )
+
         return erreurs
 
     def verifier_avis_manager(self):
@@ -2007,7 +2061,52 @@ class CompteRenduEntretienCadre(
                 "doit être signé."
             )
 
+        if not self.decision_manager:
+            erreurs["decision_manager"] = (
+                "Choisissez la décision Manager : "
+                "Retenu ou Non retenu."
+            )
+
         return erreurs
+
+    # Parties du compte rendu : (code, participe, soumise, décision)
+    def parties(self):
+        return [
+            ("rh", self.redacteur_rh, self.partie_rh_soumise, self.decision_rh),
+            (
+                "manager",
+                self.redacteur_manager,
+                self.partie_manager_soumise,
+                self.decision_manager,
+            ),
+        ]
+
+    @property
+    def toutes_parties_soumises(self):
+        """Toutes les parties qui participent sont soumises."""
+        participantes = [p for p in self.parties() if p[1]]
+        return bool(participantes) and all(p[2] for p in participantes)
+
+    def decision_calculee(self):
+        """
+        Décision finale : Retenu seulement si toutes les parties
+        qui participent ont choisi Retenu ; sinon Non retenu.
+        """
+        decisions = [p[3] for p in self.parties() if p[1]]
+
+        if decisions and all(
+            d == self.DecisionFinale.RETENU for d in decisions
+        ):
+            return self.DecisionFinale.RETENU
+
+        return self.DecisionFinale.NON_RETENU
+
+    def a_soumis(self, profil):
+        """Le profil a soumis au moins une partie."""
+        return bool(profil) and profil.pk in (
+            self.soumis_par_rh_id if self.partie_rh_soumise else None,
+            self.soumis_par_manager_id if self.partie_manager_soumise else None,
+        )
 
     def clean(self):
         erreurs = {}

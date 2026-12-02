@@ -5,7 +5,8 @@
 Synthèse des heures supplémentaires (HS) sur une période — logique métier pure.
 
 Même règle de calcul que la fiche individuelle (_analyze_day) :
-  HS = départ − fin d'horaire, comptées dès que départ ≥ fin + 29 min.
+  HS = départ − fin d'horaire, comptées dès que départ ≥ fin + 29 min ;
+  samedi et dimanche : toute la présence (arrivée → sortie, pause 12h-13h retirée).
 
 Même stratégie que le rapport des retards :
   • UNE requête groupée (user_id, date) pour toute la période
