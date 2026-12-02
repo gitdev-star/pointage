@@ -132,7 +132,6 @@ services:
       - AUDIT_DISABLED_APPS=${AUDIT_DISABLED_APPS}
       - FRONTEND_URL=${FRONTEND_URL}
     volumes:
-      - ./django_hr:/app
       - django_hr_media:/app/media
       - ./ssl:/etc/ssl/glitchtip:ro
     networks:
@@ -335,8 +334,6 @@ services:
       - ATTENDANCE_SERVICE_URL=http://reports:8080
       - GLITCHTIP_DSN=${GLITCHTIP_DSN_CRON}
       - GLITCHTIP_CRON_HEARTBEAT_URL=${GLITCHTIP_CRON_HEARTBEAT_URL}
-    volumes:
-      - ./django_hr:/app
     command: bash -c "echo '0 7 * * * /app/cron_jobs.sh' > /etc/cron.d/hr-cron && chmod 0644 /etc/cron.d/hr-cron && crontab /etc/cron.d/hr-cron && cron -f"
 
   # ── Reminder: notify HR in the bell when a clocker is unreachable (every 5 min) ──
