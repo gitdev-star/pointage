@@ -4,7 +4,7 @@ so the numbers follow each employee's real schedule and the HC exclusion rule.
 
 Run INSIDE the fastapi container (needs the app code, the database and the HR_DB_* variables). READ-ONLY.
   docker cp analytics/export_daily_series.py fastapi:/app/export_daily_series.py
-  docker exec fastapi python export_daily_series.py --months 2 --out /tmp/daily_series.csv
+  docker exec reports python export_daily_series.py --months 2 --out /tmp/daily_series.csv
   docker cp fastapi:/tmp/daily_series.csv analytics/out/daily_series.csv
 """
 import argparse

@@ -166,11 +166,11 @@ services:
         max-file: "3"
 
   # ── FastAPI (Port 8080) ──────────────────────────────────────────────────────
-  fastapi:
+  reports:
     build:
       context: .
       dockerfile: Dockerfiles/fastapi.Dockerfile
-    container_name: fastapi
+    container_name: reports
     env_file: .env
     environment:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
@@ -197,7 +197,9 @@ services:
         max-size: "10m"
         max-file: "3"
     networks:
-      - pointage_net
+      pointage_net:
+        aliases:
+          - fastapi   # old hostname, kept until django_hr/cron defaults are updated
     cap_add:
       - NET_RAW
     restart: unless-stopped
@@ -284,7 +286,7 @@ services:
     networks:
       - pointage_net
     depends_on:
-      - fastapi
+      - reports
       - django-hr
     restart: unless-stopped     
 

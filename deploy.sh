@@ -77,7 +77,7 @@ check_health django_hr   "http://localhost:8002/health/"
 log "Verifying JWT secret consistency..."
 AUTH_SECRET=$(docker exec django_auth printenv JWT_SECRET_KEY)
 HR_SECRET=$(docker exec django_hr printenv JWT_SECRET_KEY)
-FASTAPI_SECRET=$(docker exec fastapi printenv DJANGO_SECRET_KEY 2>/dev/null || echo "")
+FASTAPI_SECRET=$(docker exec reports printenv DJANGO_SECRET_KEY 2>/dev/null || echo "")
 if [ "$AUTH_SECRET" != "$HR_SECRET" ]; then
   log "JWT_SECRET_KEY mismatch between django_auth and django_hr!"
   exit 1
