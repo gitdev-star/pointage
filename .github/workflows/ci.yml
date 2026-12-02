@@ -267,7 +267,7 @@ jobs:
 
         run: |
 
-          docker compose exec -T fastapi \
+          docker compose exec -T reports \
           pytest tests/integration/test_django_hr_real.py \
           -v --tb=short \
           -m real_cross_service \
@@ -281,7 +281,7 @@ jobs:
 
         run: |
 
-          docker compose exec -T fastapi \
+          docker compose exec -T reports \
           pytest tests/integration/test_cross_service_real.py \
           -v --tb=short \
           -m real_cross_service \
@@ -295,7 +295,7 @@ jobs:
 
         run: |
 
-          docker compose exec -T fastapi \
+          docker compose exec -T reports \
           pytest tests/integration/test_nginx_routing_real.py \
           -v --tb=short \
           -m real_cross_service \
@@ -321,7 +321,7 @@ jobs:
 
         run: |
 
-          docker compose exec -T fastapi \
+          docker compose exec -T reports \
           pytest tests/integration/test_late_report_hr_db_real.py \
           -v --tb=short \
           -m real_cross_service \
@@ -375,7 +375,7 @@ jobs:
         run: |
 
           docker compose build \
-          fastapi \
+          reports \
           django-hr \
           django-auth \
           react \
@@ -391,7 +391,7 @@ jobs:
         run: |
 
           docker compose up -d \
-          fastapi \
+          reports \
           django-hr \
           django-auth \
           react \
@@ -458,7 +458,7 @@ jobs:
       - name: Build containers
         run: |
           docker compose build \
-          fastapi \
+          reports \
           django-hr \
           django-auth \
           react \
@@ -470,7 +470,7 @@ jobs:
       - name: Restart services
         run: |
           docker compose up -d \
-          fastapi \
+          reports \
           django-hr \
           django-auth \
           react \
@@ -500,7 +500,7 @@ jobs:
       - name: JWT secret verification
         run: |
           AUTH_SECRET=$(docker exec django_auth printenv JWT_SECRET_KEY)
-          FASTAPI_SECRET=$(docker exec fastapi printenv JWT_SECRET_KEY)
+          FASTAPI_SECRET=$(docker exec reports printenv JWT_SECRET_KEY)
           if [ "$AUTH_SECRET" != "$FASTAPI_SECRET" ]; then
             echo "JWT mismatch"
             exit 1
@@ -637,7 +637,7 @@ jobs:
 
           AUTH_SECRET=$(docker exec django_auth printenv JWT_SECRET_KEY)
 
-          FASTAPI_SECRET=$(docker exec fastapi printenv JWT_SECRET_KEY)
+          FASTAPI_SECRET=$(docker exec reports printenv JWT_SECRET_KEY)
 
 
           if [ "$AUTH_SECRET" != "$FASTAPI_SECRET" ]
