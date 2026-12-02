@@ -440,10 +440,16 @@ def lire_cv(fichier):
     return fichier
 
 
-def candidat_pour_redacteur(candidat):
-    """Informations du candidat utiles au rédacteur du compte rendu."""
+def candidat_pour_redacteur(candidat, profil=None):
+    """
+    Informations du candidat utiles au rédacteur du compte rendu.
+    « À rédiger » est propre à chaque personne : dès qu'elle a soumis
+    sa partie, le compte rendu passe dans ses « Envoyés », même si
+    l'autre partie n'est pas encore soumise.
+    """
     compte_rendu = getattr(candidat, "compte_rendu_cadre", None)
     demande = candidat.processus.demande
+    partie_soumise = bool(compte_rendu and compte_rendu.a_soumis(profil))
 
     return {
         "id": candidat.pk,
@@ -462,7 +468,8 @@ def candidat_pour_redacteur(candidat):
         "compte_rendu_statut": (
             compte_rendu.statut if compte_rendu else None
         ),
-        "a_rediger": entretien_a_rediger(candidat),
+        "a_rediger": entretien_a_rediger(candidat) and not partie_soumise,
+        "partie_soumise_par_moi": partie_soumise,
         "cv_nom": (
             (candidat.cv_nom_original or "CV") if candidat.cv else None
         ),
@@ -3486,13 +3493,22 @@ class CompteRenduEntretienCadreViewSet(
             )
         )
 
-        instance = serializer.save()
+        with transaction.atomic():
+            instance = serializer.save()
 
-        log_action(
-            self.request,
-            instance,
-            "CR_UPDATE",
-        )
+            log_action(
+                self.request,
+                instance,
+                "CR_UPDATE",
+            )
+
+            # Une partie décochée (« Participer ») alors que les
+            # autres sont déjà soumises : le compte rendu est complet.
+            if instance.toutes_parties_soumises:
+                self.finaliser(
+                    instance,
+                    get_hr_profile(self.request),
+                )
 
     def perform_destroy(
         self,
@@ -3581,6 +3597,283 @@ class CompteRenduEntretienCadreViewSet(
 
         return response
 
+    LIBELLES_PARTIE = {"rh": "RH", "manager": "Manager"}
+
+    def lire_partie(self, request):
+        partie = str(request.data.get("partie", "")).strip().lower()
+
+        if partie not in self.LIBELLES_PARTIE:
+            raise ValidationError(
+                {"partie": "Partie inconnue : « rh » ou « manager »."}
+            )
+
+        return partie
+
+    def compte_rendu_verrouille(self):
+        """Compte rendu relu et verrouillé pour la durée de la transaction."""
+        return (
+            CompteRenduEntretienCadre.objects
+            .select_for_update()
+            .select_related(
+                "candidat",
+                "candidat__processus",
+                "candidat__processus__demande",
+            )
+            .get(pk=self.get_object().pk)
+        )
+
+    def finaliser(self, compte_rendu, profil):
+        """
+        Toutes les parties qui participent sont soumises : décision
+        finale calculée (Retenu seulement si toutes disent Retenu),
+        envoi au DRH, puis mise à jour du candidat.
+        À appeler dans une transaction : si le mail ne part pas,
+        tout est annulé (y compris la dernière soumission).
+        """
+        candidat = compte_rendu.candidat
+
+        if candidat.statut not in [
+            Candidat.Statut.ENTRETIEN_REALISE,
+            Candidat.Statut.COMPTE_RENDU_BROUILLON,
+        ]:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Le compte rendu ne peut pas être finalisé "
+                        "dans l'état actuel du candidat."
+                    )
+                }
+            )
+
+        decision = compte_rendu.decision_calculee()
+
+        compte_rendu.decision_finale = decision
+        compte_rendu.statut = CompteRenduEntretienCadre.Statut.VALIDE
+        compte_rendu.valide_par = profil
+        compte_rendu.date_validation = timezone.now()
+
+        try:
+            compte_rendu.full_clean()
+        except DjangoValidationError as error:
+            if hasattr(error, "message_dict"):
+                raise ValidationError(error.message_dict)
+
+            raise ValidationError({"detail": error.messages})
+
+        compte_rendu.save()
+
+        try:
+            envoye = envoyer_compte_rendu_cadre(compte_rendu)
+        except ImproperlyConfigured as error:
+            raise ValidationError({"email": str(error)})
+        except Exception as error:
+            raise ValidationError(
+                {
+                    "email": (
+                        "Le compte rendu n'a pas pu être envoyé "
+                        f"au DRH : {str(error)}"
+                    )
+                }
+            )
+
+        # Mail non parti : l'erreur annule toute la transaction.
+        if not envoye:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Le compte rendu n'a pas pu être envoyé au "
+                        "DRH (aucune adresse DRH ou erreur du serveur "
+                        "mail). Rien n'a été enregistré : réessayez "
+                        "plus tard ou prévenez l'administrateur."
+                    )
+                }
+            )
+
+        compte_rendu.statut = CompteRenduEntretienCadre.Statut.ENVOYE
+        compte_rendu.date_envoi = timezone.now()
+        compte_rendu.save(
+            update_fields=["statut", "date_envoi", "date_modification"]
+        )
+
+        if decision == CompteRenduEntretienCadre.DecisionFinale.RETENU:
+            candidat.statut = Candidat.Statut.RETENU
+            candidat.save(update_fields=["statut", "date_modification"])
+            taches = creer_taches_preparation_cadre(
+                candidat=candidat,
+                cree_par=profil,
+            )
+        else:
+            candidat.statut = Candidat.Statut.NON_RETENU
+            candidat.save(update_fields=["statut", "date_modification"])
+            supprimer_taches_si_non_retenu(candidat)
+            taches = []
+
+        log_action(
+            self.request,
+            compte_rendu,
+            "CR_SEND",
+            {
+                "decision_finale": decision,
+                "nombre_taches_creees": len(taches),
+            },
+        )
+
+        return decision, taches
+
+    def reponse(self, compte_rendu, message, decision=None, taches=None):
+        return Response(
+            {
+                "message": message,
+                "envoye": compte_rendu.statut
+                == CompteRenduEntretienCadre.Statut.ENVOYE,
+                "candidat_retenu": (
+                    decision
+                    == CompteRenduEntretienCadre.DecisionFinale.RETENU
+                ),
+                "nombre_taches_preparation": len(taches or []),
+                "compte_rendu": self.get_serializer(compte_rendu).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=["post"], url_path="soumettre-partie")
+    def soumettre_partie(self, request, pk=None):
+        """
+        Un intervenant soumet sa partie (RH ou Manager) : elle est
+        vérifiée puis verrouillée. Quand toutes les parties qui
+        participent sont soumises, le compte rendu part au DRH.
+        """
+        profil = get_hr_profile(request)
+
+        if not profil:
+            raise ValidationError({"detail": "Profil utilisateur introuvable."})
+
+        partie = self.lire_partie(request)
+        libelle = self.LIBELLES_PARTIE[partie]
+
+        with transaction.atomic():
+            compte_rendu = self.compte_rendu_verrouille()
+            self.verifier_redacteur(compte_rendu.candidat)
+
+            if compte_rendu.statut == CompteRenduEntretienCadre.Statut.ENVOYE:
+                raise ValidationError(
+                    {"detail": "Le compte rendu a déjà été envoyé au DRH."}
+                )
+
+            if not getattr(compte_rendu, f"redacteur_{partie}"):
+                raise ValidationError(
+                    {
+                        "partie": (
+                            f"La partie {libelle} ne participe pas : "
+                            "cochez « Participer » d'abord."
+                        )
+                    }
+                )
+
+            if getattr(compte_rendu, f"partie_{partie}_soumise"):
+                raise ValidationError(
+                    {"partie": f"La partie {libelle} est déjà soumise."}
+                )
+
+            erreurs = getattr(compte_rendu, f"verifier_avis_{partie}")()
+
+            if not compte_rendu.date_entretien:
+                erreurs["date_entretien"] = (
+                    "La date de l’entretien est obligatoire."
+                )
+
+            if erreurs:
+                raise ValidationError(erreurs)
+
+            setattr(compte_rendu, f"partie_{partie}_soumise", True)
+            setattr(compte_rendu, f"date_soumission_{partie}", timezone.now())
+            setattr(compte_rendu, f"soumis_par_{partie}", profil)
+            compte_rendu.save()
+
+            log_action(
+                request,
+                compte_rendu,
+                "CR_UPDATE",
+                {"partie_soumise": partie},
+            )
+
+            decision, taches = None, []
+
+            if compte_rendu.toutes_parties_soumises:
+                decision, taches = self.finaliser(compte_rendu, profil)
+
+        if decision:
+            message = (
+                f"Partie {libelle} soumise. Toutes les parties sont "
+                "soumises : le compte rendu a été envoyé au DRH "
+                f"(décision : {compte_rendu.get_decision_finale_display()})."
+            )
+        else:
+            message = (
+                f"Partie {libelle} soumise. Le compte rendu partira au "
+                "DRH dès que l'autre partie sera soumise."
+            )
+
+        return self.reponse(compte_rendu, message, decision, taches)
+
+    @action(detail=True, methods=["post"], url_path="rouvrir-partie")
+    def rouvrir_partie(self, request, pk=None):
+        """
+        Rouvre une partie soumise pour la corriger, tant que le compte
+        rendu n'est pas envoyé au DRH. Réservé à la personne qui l'a
+        soumise, ou à un accès Recrutement complet.
+        """
+        partie = self.lire_partie(request)
+        libelle = self.LIBELLES_PARTIE[partie]
+        profil = get_hr_profile(request)
+
+        with transaction.atomic():
+            compte_rendu = self.compte_rendu_verrouille()
+            self.verifier_redacteur(compte_rendu.candidat)
+
+            if compte_rendu.statut == CompteRenduEntretienCadre.Statut.ENVOYE:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            "Le compte rendu a déjà été envoyé au DRH : "
+                            "il n'est plus modifiable."
+                        )
+                    }
+                )
+
+            if not getattr(compte_rendu, f"partie_{partie}_soumise"):
+                raise ValidationError(
+                    {"partie": f"La partie {libelle} n'est pas soumise."}
+                )
+
+            auteur_id = getattr(compte_rendu, f"soumis_par_{partie}_id")
+
+            if not acces_recrutement_complet(request, self) and (
+                not profil or profil.pk != auteur_id
+            ):
+                raise PermissionDenied(
+                    "Seule la personne qui a soumis cette partie "
+                    "peut la rouvrir."
+                )
+
+            setattr(compte_rendu, f"partie_{partie}_soumise", False)
+            setattr(compte_rendu, f"date_soumission_{partie}", None)
+            setattr(compte_rendu, f"soumis_par_{partie}", None)
+            compte_rendu.save()
+
+            log_action(
+                request,
+                compte_rendu,
+                "CR_UPDATE",
+                {"partie_rouverte": partie},
+            )
+
+        return self.reponse(
+            compte_rendu,
+            f"La partie {libelle} est rouverte : modifiez-la puis "
+            "soumettez-la de nouveau.",
+        )
+
     @action(
         detail=True,
         methods=["post"],
@@ -3591,294 +3884,42 @@ class CompteRenduEntretienCadreViewSet(
         request,
         pk=None,
     ):
+        """
+        Ancien bouton « Valider et envoyer » : n'envoie plus que si
+        toutes les parties sont soumises (décision calculée).
+        """
         profil = get_hr_profile(request)
 
         if not profil:
-            raise ValidationError(
-                {
-                    "detail": (
-                        "Profil utilisateur "
-                        "introuvable."
-                    )
-                }
-            )
+            raise ValidationError({"detail": "Profil utilisateur introuvable."})
 
         with transaction.atomic():
-            compte_rendu = (
-                CompteRenduEntretienCadre
-                .objects
-                .select_for_update()
-                .select_related(
-                    "candidat",
-                    "candidat__processus",
-                    (
-                        "candidat__processus"
-                        "__demande"
-                    ),
-                )
-                .get(
-                    pk=self.get_object().pk
-                )
-            )
+            compte_rendu = self.compte_rendu_verrouille()
 
-            if (
-                compte_rendu.statut
-                ==
-                CompteRenduEntretienCadre
-                .Statut.ENVOYE
-            ):
-                serializer = (
-                    self.get_serializer(
-                        compte_rendu
-                    )
+            if compte_rendu.statut == CompteRenduEntretienCadre.Statut.ENVOYE:
+                return self.reponse(
+                    compte_rendu,
+                    "Le compte rendu a déjà été envoyé au DRH.",
                 )
 
-                return Response(
-                    {
-                        "message": (
-                            "Le compte rendu a déjà  "
-                            "été envoyé au DRH."
-                        ),
-                        "compte_rendu": (
-                            serializer.data
-                        ),
-                    },
-                    status=status.HTTP_200_OK,
-                )
-
-            candidat = (
-                compte_rendu.candidat
-            )
-
-            if not candidat.est_cadre:
+            if not compte_rendu.toutes_parties_soumises:
                 raise ValidationError(
                     {
                         "detail": (
-                            "Ce candidat n'est pas "
-                            "un candidat cadre."
+                            "Chaque partie doit être soumise par son "
+                            "intervenant : le compte rendu part alors "
+                            "automatiquement au DRH."
                         )
                     }
                 )
 
-            if (
-                candidat.statut
-                not in [
-                    Candidat.Statut
-                    .ENTRETIEN_REALISE,
-                    Candidat.Statut
-                    .COMPTE_RENDU_BROUILLON,
-                ]
-            ):
-                raise ValidationError(
-                    {
-                        "detail": (
-                            "Le compte rendu ne peut "
-                            "pas être validé dans "
-                            "l'état actuel du candidat."
-                        )
-                    }
-                )
+            decision, taches = self.finaliser(compte_rendu, profil)
 
-            decision = str(
-                request.data.get(
-                    "decision_finale",
-                    compte_rendu
-                    .decision_finale,
-                )
-            ).strip()
-
-            decisions_valides = [
-                CompteRenduEntretienCadre
-                .DecisionFinale.RETENU,
-                CompteRenduEntretienCadre
-                .DecisionFinale.NON_RETENU,
-            ]
-
-            if decision not in decisions_valides:
-                raise ValidationError(
-                    {
-                        "decision_finale": (
-                            "Sélectionnez Retenu "
-                            "ou Non retenu."
-                        )
-                    }
-                )
-
-            compte_rendu.decision_finale = (
-                decision
-            )
-
-            compte_rendu.statut = (
-                CompteRenduEntretienCadre
-                .Statut.VALIDE
-            )
-
-            compte_rendu.valide_par = (
-                profil
-            )
-
-            compte_rendu.date_validation = (
-                timezone.now()
-            )
-
-            try:
-                compte_rendu.full_clean()
-
-            except DjangoValidationError as error:
-                if hasattr(
-                    error,
-                    "message_dict",
-                ):
-                    raise ValidationError(
-                        error.message_dict
-                    )
-
-                raise ValidationError(
-                    {
-                        "detail": (
-                            error.messages
-                        )
-                    }
-                )
-
-            compte_rendu.save()
-
-            try:
-                envoye = envoyer_compte_rendu_cadre(
-                    compte_rendu
-                )
-
-            except ImproperlyConfigured as error:
-                raise ValidationError(
-                    {
-                        "email": str(error)
-                    }
-                )
-
-            except Exception as error:
-                raise ValidationError(
-                    {
-                        "email": (
-                            "Le compte rendu n'a pas "
-                            "pu être envoyé au DRH : "
-                            f"{str(error)}"
-                        )
-                    }
-                )
-
-            # Mail non parti : l'erreur annule toute la transaction,
-            # le compte rendu reste en brouillon et peut être renvoyé.
-            if not envoye:
-                raise ValidationError(
-                    {
-                        "detail": (
-                            "Le compte rendu n'a pas pu être "
-                            "envoyé au DRH (aucune adresse DRH "
-                            "ou erreur du serveur mail). Rien "
-                            "n'a été enregistré : réessayez "
-                            "plus tard ou prévenez "
-                            "l'administrateur."
-                        )
-                    }
-                )
-
-            compte_rendu.statut = (
-                CompteRenduEntretienCadre
-                .Statut.ENVOYE
-            )
-
-            compte_rendu.date_envoi = (
-                timezone.now()
-            )
-
-            compte_rendu.save(
-                update_fields=[
-                    "statut",
-                    "date_envoi",
-                    "date_modification",
-                ]
-            )
-
-            if (
-                decision
-                ==
-                CompteRenduEntretienCadre
-                .DecisionFinale.RETENU
-            ):
-                candidat.statut = (
-                    Candidat.Statut.RETENU
-                )
-
-                candidat.save(
-                    update_fields=[
-                        "statut",
-                        "date_modification",
-                    ]
-                )
-
-                taches = (
-                    creer_taches_preparation_cadre(
-                        candidat=candidat,
-                        cree_par=profil,
-                    )
-                )
-
-            else:
-                candidat.statut = (
-                    Candidat.Statut.NON_RETENU
-                )
-
-                candidat.save(
-                    update_fields=[
-                        "statut",
-                        "date_modification",
-                    ]
-                )
-
-                supprimer_taches_si_non_retenu(
-                    candidat
-                )
-
-                taches = []
-
-        log_action(
-            request,
+        return self.reponse(
             compte_rendu,
-            "CR_SEND",
-            {
-                "decision_finale": (
-                    decision
-                ),
-                "nombre_taches_creees": (
-                    len(taches)
-                ),
-            },
-        )
-
-        serializer = self.get_serializer(
-            compte_rendu
-        )
-
-        return Response(
-            {
-                "message": (
-                    "Le compte rendu a été "
-                    "validé et envoyé au DRH."
-                ),
-                "candidat_retenu": (
-                    decision
-                    ==
-                    CompteRenduEntretienCadre
-                    .DecisionFinale.RETENU
-                ),
-                "nombre_taches_preparation": (
-                    len(taches)
-                ),
-                "compte_rendu": (
-                    serializer.data
-                ),
-            },
-            status=status.HTTP_200_OK,
+            "Le compte rendu a été envoyé au DRH.",
+            decision,
+            taches,
         )
 
 
@@ -3915,7 +3956,7 @@ class MesComptesRendusViewSet(viewsets.ViewSet):
     def list(self, request):
         return Response(
             [
-                candidat_pour_redacteur(candidat)
+                candidat_pour_redacteur(candidat, get_hr_profile(request))
                 for candidat in self.get_candidats()
             ]
         )
@@ -3923,7 +3964,9 @@ class MesComptesRendusViewSet(viewsets.ViewSet):
     def retrieve(self, request, pk=None):
         candidat = get_object_or_404(self.get_candidats(), pk=pk)
 
-        return Response(candidat_pour_redacteur(candidat))
+        return Response(
+            candidat_pour_redacteur(candidat, get_hr_profile(request))
+        )
 
     @action(detail=True, methods=["get"], url_path="cv")
     def cv(self, request, pk=None):

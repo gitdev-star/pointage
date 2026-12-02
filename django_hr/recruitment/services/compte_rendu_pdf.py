@@ -452,10 +452,17 @@ def creer_bloc_avis(
     date_signature,
     signe,
     styles,
+    decision_partie="",
 ):
     decision_affiche = (
         decision or "—"
     )
+
+    # Décision de la partie (Retenu / Non retenu), ajoutée à l'avis
+    if decision_partie:
+        decision_affiche = (
+            f"{decision_affiche} — Décision : {decision_partie}"
+        )
 
     statut_signature = (
         "Signé"
@@ -712,6 +719,9 @@ def generer_pdf_compte_rendu(
                         .signe_rh
                     ),
                     styles=styles,
+                    decision_partie=(
+                        compte_rendu.get_decision_rh_display()
+                    ),
                 ),
                 Spacer(1, 4 * mm),
             ]
@@ -750,6 +760,9 @@ def generer_pdf_compte_rendu(
                         .signe_manager
                     ),
                     styles=styles,
+                    decision_partie=(
+                        compte_rendu.get_decision_manager_display()
+                    ),
                 ),
                 Spacer(1, 4 * mm),
             ]

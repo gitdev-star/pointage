@@ -6,6 +6,16 @@ const DECISIONS = {
   reserve: "Avis favorable avec réserve",
   defavorable: "Avis défavorable",
   attente: "En attente de décision",
+  FAVORABLE: "Favorable",
+  FAVORABLE_RESERVE: "Favorable avec réserve",
+  DEFAVORABLE: "Défavorable",
+  A_REVOIR: "À revoir",
+};
+
+// Décision de chaque partie (Retenu / Non retenu)
+const DECISIONS_PARTIE = {
+  RETENU: "Retenu",
+  NON_RETENU: "Non retenu",
 };
 
 function afficherValeur(value) {
@@ -54,11 +64,21 @@ function AvisSection({ titre, avis, couleur }) {
       <div className="p-5 space-y-5">
         <div>
           <p className="text-xs uppercase tracking-wide text-gray-500">
-            Décision
+            Avis
           </p>
 
           <p className="mt-1 font-semibold text-gray-900">
             {DECISIONS[avis.decision] || afficherValeur(avis.decision)}
+          </p>
+        </div>
+
+        <div>
+          <p className="text-xs uppercase tracking-wide text-gray-500">
+            Décision
+          </p>
+
+          <p className="mt-1 font-semibold text-gray-900">
+            {DECISIONS_PARTIE[avis.decisionPartie] || "—"}
           </p>
         </div>
 

@@ -1340,6 +1340,27 @@ async validerEtEnvoyerCompteRenduCadre(
   return response.data;
 },
 
+  // Compte rendu cadre : chaque intervenant soumet sa partie
+  // ("rh" ou "manager"). Quand toutes les parties sont soumises,
+  // le compte rendu part automatiquement au DRH.
+  async soumettrePartieCompteRendu(id, partie) {
+    const response = await hrClient.post(
+      `recruitment/comptes-rendus-cadres/${id}/soumettre-partie/`,
+      { partie }
+    );
+
+    return response.data;
+  },
+
+  async rouvrirPartieCompteRendu(id, partie) {
+    const response = await hrClient.post(
+      `recruitment/comptes-rendus-cadres/${id}/rouvrir-partie/`,
+      { partie }
+    );
+
+    return response.data;
+  },
+
   async supprimerCompteRenduCadre(
     compteRenduId
   ) {
