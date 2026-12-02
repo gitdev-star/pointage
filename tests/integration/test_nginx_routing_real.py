@@ -3,7 +3,7 @@ Real cross-service integration test — verifies nginx's /api/hr/ rewrite
 actually reaches the real django-hr container correctly, end to end.
 
 Must run from inside a container attached to pointage_net (e.g. via
-`docker compose exec fastapi pytest ...`), same as test_django_hr_real.py
+`docker compose exec reports pytest ...`), same as test_django_hr_real.py
 and test_cross_service_real.py.
 
 NOT part of the default `pytest tests/` run — excluded via the

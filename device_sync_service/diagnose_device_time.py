@@ -12,10 +12,10 @@ succeeded, for comparison.
 
 Usage:
     docker cp diagnose_device_time.py fastapi:/app/diagnose_device_time.py
-    docker exec -it fastapi python diagnose_device_time.py <ip> [port]
+    docker exec -it attendance_sync python diagnose_device_time.py <ip> [port]
 
 Example:
-    docker exec -it fastapi python diagnose_device_time.py 192.168.1.227
+    docker exec -it attendance_sync python diagnose_device_time.py 192.168.1.227
 """
 
 import sys

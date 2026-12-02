@@ -4,7 +4,7 @@ django-hr container over pointage_net. Read-only: no writes to the
 shared Postgres instance (192.168.8.211) under any circumstance.
 
 Must run from inside a container attached to pointage_net (e.g. via
-`docker compose exec fastapi pytest ...`) since django-hr:8002 is not
+`docker compose exec reports pytest ...`) since django-hr:8002 is not
 reachable from the host — only `expose`d internally, not `ports`-published.
 
 NOT part of the default `pytest tests/` run — deliberately excluded via
@@ -33,7 +33,7 @@ REAL_JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY")
 if not DJANGO_HR_URL or not REAL_JWT_SECRET_KEY:
     pytest.skip(
         "DJANGO_HR_URL/JWT_SECRET_KEY not set - this file only runs inside "
-        "the docker network via `docker compose exec fastapi pytest ...`",
+        "the docker network via `docker compose exec reports pytest ...`",
         allow_module_level=True,
     )
 

@@ -14,7 +14,7 @@ silently, with no automated warning, since django-hr's own migration
 tests have no reason to know FastAPI depends on this table directly.
 
 Run against real infra:
-    docker compose exec -T fastapi pytest tests/integration/test_late_report_hr_db_real.py -m real_cross_service
+    docker compose exec -T reports pytest tests/integration/test_late_report_hr_db_real.py -m real_cross_service
 """
 import pytest
 
