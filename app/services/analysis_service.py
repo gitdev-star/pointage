@@ -34,7 +34,7 @@ LATE_THRESHOLD          = time(7, 37)  # UI late flag: arrival strictly after th
 
 
 # --------------------------------------------------
-# SCHEDULE RESOLVER  (reads from Django ORM via sync call)
+# SCHEDULE RESOLVER  (reads hr_db with plain SQL)
 # --------------------------------------------------
 @dataclass
 class ScheduleRules:
@@ -65,7 +65,7 @@ def _default_rules() -> ScheduleRules:
 
 
 def _rules_from_schedule(ws) -> ScheduleRules:
-    """Convert a Django WorkSchedule ORM instance to ScheduleRules."""
+    """Convert a work schedule row to ScheduleRules."""
     return ScheduleRules(
         work_start               = ws.standard_start,   # pas de champ séparé sur le model réel
         early_leave_limit        = ws.early_leave_limit,
@@ -79,71 +79,44 @@ def _rules_from_schedule(ws) -> ScheduleRules:
     )
 
 
-_django_import_broken = False  # NEW: remember failure across calls in this process
+import time as _time_mod
+
+from app.services import hr_schedule_repo
+
+# After a failed lookup, skip the HR database for a short while so that a slow
+# or unreachable database does not delay every request.
+_SCHEDULE_RETRY_SECONDS = 60.0
+_schedule_retry_at = 0.0
+
+
+def get_schedules_bulk(user_ids: list[int], on_date: date) -> dict[int, ScheduleRules]:
+    """
+    Resolve the work rules for a list of employees in one query.
+
+    `user_ids` are device_user_id values (Attendance.user_id), not primary keys.
+    Returns {device_user_id: ScheduleRules}; employees without a custom
+    schedule are absent and fall back to the default rules.
+    """
+    global _schedule_retry_at
+    if not user_ids or _time_mod.monotonic() < _schedule_retry_at:
+        return {}
+    try:
+        found = hr_schedule_repo.resolve_for_users(list(user_ids), on_date)
+    except Exception as exc:
+        _schedule_retry_at = _time_mod.monotonic() + _SCHEDULE_RETRY_SECONDS
+        logger.error(
+            "HR schedule lookup failed, using default rules for %ss: %s",
+            int(_SCHEDULE_RETRY_SECONDS), exc,
+        )
+        return {}
+    return {uid: _rules_from_schedule(ws) for uid, ws in found.items()}
+
 
 def get_schedule_for_employee(employee_id: int, on_date: date) -> ScheduleRules:
-    global _django_import_broken
-
-    if _django_import_broken:
-        return _default_rules()   # skip the expensive attempt entirely
-
-    try:
-        from django_hr.employees.models import WorkSchedule, Employee
-        from django.db.models import Q as models_Q
-
-        today = on_date
-
-        try:
-            emp = Employee.objects.only("id", "section_id", "department_id").get(
-                device_user_id=employee_id
-            )
-        except Employee.DoesNotExist:
-            return _default_rules()
-
-        def _qs(schedule_filter):
-            return (
-                WorkSchedule.objects
-                .filter(is_active=True, **schedule_filter)
-                .filter(
-                    models_Q(valid_from__isnull=True) | models_Q(valid_from__lte=today)
-                )
-                .filter(
-                    models_Q(valid_until__isnull=True) | models_Q(valid_until__gte=today)
-                )
-                .order_by("-created_at")
-                .first()
-            )
-
-        ws = _qs({"employee_id": emp.id})
-        if ws:
-            return _rules_from_schedule(ws)
-
-        if emp.section_id:
-            ws = _qs({"section_id": emp.section_id, "employee__isnull": True})
-            if ws:
-                return _rules_from_schedule(ws)
-
-        if emp.department_id:
-            ws = _qs({"department_id": emp.department_id,
-                      "section__isnull": True, "employee__isnull": True})
-            if ws:
-                return _rules_from_schedule(ws)
-
-    except ModuleNotFoundError as e:
-        # Django settings genuinely unreachable from this process —
-        # don't keep retrying, it will never succeed until the env is fixed.
-        logger.error(f"Django import permanently broken in this process, disabling schedule lookups: {e}")
-        _django_import_broken = True
-        return _default_rules()
-    except Exception as e:
-        logger.exception(f"Schedule rule lookup failed for employee {employee_id}, using defaults: {e}")
-
-    return _default_rules()
+    """Rules for one employee (device_user_id), or the defaults."""
+    return get_schedules_bulk([employee_id], on_date).get(employee_id, _default_rules())
 
 
-# --------------------------------------------------
-# DATA CLASSES
-# --------------------------------------------------
 @dataclass
 class DayRecord:
     date: date
@@ -393,99 +366,6 @@ def heures_effectuees(arrival: Optional[datetime], departure: Optional[datetime]
     if departure <= debut:
         return 0.0
     return round((departure - debut).total_seconds() / 3600.0, 2)
-
-_bulk_import_broken = False  # remember failure across calls in this process
-
-def get_schedules_bulk(user_ids: list[int], on_date: date) -> dict[int, ScheduleRules]:
-    """
-    Résout les règles d'horaire pour une liste d'employés en une seule fois.
-
-    `user_ids` correspond aux device_user_id (valeurs de Attendance.user_id),
-    PAS aux pk Django. Retourne un dict {device_user_id: ScheduleRules}.
-    """
-    global _bulk_import_broken
-    result: dict[int, ScheduleRules] = {}
-
-    if _bulk_import_broken:
-        return result  # skip the expensive attempt entirely — everyone falls back to defaults
-
-    try:
-        from django_hr.employees.models import WorkSchedule, Employee
-        from django.db.models import Q as models_Q
-
-        base_qs = WorkSchedule.objects.filter(is_active=True).filter(
-            models_Q(valid_from__isnull=True) | models_Q(valid_from__lte=on_date)
-        ).filter(
-            models_Q(valid_until__isnull=True) | models_Q(valid_until__gte=on_date)
-        )
-
-        # Résoudre tous les Employee via device_user_id d'abord
-        employees = Employee.objects.filter(device_user_id__in=user_ids).only(
-            "id", "device_user_id", "section_id", "department_id"
-        )
-        pks = [e.id for e in employees]
-        device_id_by_pk = {e.id: e.device_user_id for e in employees}
-
-        # 1. Horaires assignés directement à un employé (par pk Django)
-        employee_schedules = {
-            ws.employee_id: ws
-            for ws in base_qs.filter(employee_id__in=pks).order_by("created_at")
-        }
-
-        # 2. Employés restants -> résoudre via section/département
-        remaining_pks = [pk for pk in pks if pk not in employee_schedules]
-        if remaining_pks:
-            emp_map = {e.id: e for e in employees if e.id in remaining_pks}
-
-            section_ids = {e.section_id for e in emp_map.values() if e.section_id}
-            dept_ids    = {e.department_id for e in emp_map.values() if e.department_id}
-
-            section_schedules = {
-                ws.section_id: ws
-                for ws in base_qs.filter(
-                    section_id__in=section_ids, employee__isnull=True
-                ).order_by("created_at")
-            } if section_ids else {}
-
-            dept_schedules = {
-                ws.department_id: ws
-                for ws in base_qs.filter(
-                    department_id__in=dept_ids, section__isnull=True, employee__isnull=True
-                ).order_by("created_at")
-            } if dept_ids else {}
-
-            for pk in remaining_pks:
-                emp = emp_map.get(pk)
-                if not emp:
-                    continue
-                ws = None
-                if emp.section_id and emp.section_id in section_schedules:
-                    ws = section_schedules[emp.section_id]
-                elif emp.department_id and emp.department_id in dept_schedules:
-                    ws = dept_schedules[emp.department_id]
-                if ws:
-                    employee_schedules[pk] = ws
-
-        # Retraduire pk Django -> device_user_id pour la clé du résultat final
-        for pk, ws in employee_schedules.items():
-            device_id = device_id_by_pk.get(pk)
-            if device_id is not None:
-                result[device_id] = _rules_from_schedule(ws)
-
-    except ModuleNotFoundError as e:
-        # Django settings genuinely unreachable from this process —
-        # don't keep retrying, it will never succeed until the env is fixed.
-        logger.error(f"Django import permanently broken in this process, disabling bulk schedule lookups: {e}")
-        _bulk_import_broken = True
-    except Exception as e:
-        logger.exception(f"Bulk schedule resolution failed: {e}")
-
-    return result
-
-
-
-
-
 
 async def compute_user_analysis(
     db: AsyncSession,
