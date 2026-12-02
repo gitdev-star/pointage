@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
     if os.getenv("ENVIRONMENT") != "test":
         await init_db()
         logger.info("✅ Database ready")
-    logger.info("🎯 API is LIVE on :8080 — sync handled by sync_service.py")
+    logger.info("🎯 API is LIVE on :8080 — sync handled by the sync service")
     yield
     logger.info("🛑 API shutting down")
 
