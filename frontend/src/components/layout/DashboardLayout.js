@@ -7,6 +7,9 @@ import Sidebar from "./Sidebar";
 import Topbar from "./Topbar";
 import AssistantWidget from "../../features/Assistant/AssistantWidget";
 
+// Set to true to show the AI assistant again
+const AI_ASSISTANT_ENABLED = false;
+
 export default function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   return (
@@ -27,7 +30,7 @@ export default function DashboardLayout() {
         {/* Contenu — seule zone qui scrolle */}
         <div className="flex-1 overflow-y-auto">
           <Outlet />
-        <AssistantWidget />
+        {AI_ASSISTANT_ENABLED && <AssistantWidget />}
         </div>
 
       </main>
