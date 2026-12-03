@@ -11,7 +11,7 @@ in sync_device_time.py) and, ideally, once against a device that
 succeeded, for comparison.
 
 Usage:
-    docker cp diagnose_device_time.py fastapi:/app/diagnose_device_time.py
+    docker cp diagnose_device_time.py reports:/app/diagnose_device_time.py
     docker exec -it attendance_sync python diagnose_device_time.py <ip> [port]
 
 Example:
