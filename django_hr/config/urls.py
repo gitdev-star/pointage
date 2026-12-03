@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import path, include
+from employees.internal_views import ClassificationsView, EmployeeIdsByClassificationView, ResolveSchedulesView
 from django.conf import settings
 from django.conf.urls.static import static
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
@@ -14,6 +15,9 @@ urlpatterns = [
     path("api/token/",         TokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/token/refresh/", TokenRefreshView.as_view(),   name="token_refresh"),
     path("api/accounts/",  include("accounts.urls")),
+    path("api/internal/schedules/resolve/", ResolveSchedulesView.as_view()),
+    path("api/internal/employee-ids/", EmployeeIdsByClassificationView.as_view()),
+    path("api/internal/classifications/", ClassificationsView.as_view()),
     path("api/employees/", include("employees.urls")),
     path("api/leaves/",    include("leaves.urls")),
     path("api/events/",    include("events.urls")),

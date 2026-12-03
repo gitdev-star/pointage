@@ -37,29 +37,11 @@ from app.services.analysis_service import (
     ScheduleRules,
 )
 
+from app.services import hr_client
+
 logger = logging.getLogger(__name__)
 
 MADAGASCAR_TZ = ZoneInfo("Indian/Antananarivo")
-
-
-# ── HR DB connection helper ────────────────────────────────────────────────────
-
-def _get_hr_connection():
-    """
-    Open a psycopg2 connection to the HR database.
-    Reads connection params from environment variables:
-      HR_DB_HOST, HR_DB_PORT, HR_DB_NAME, HR_DB_USER, HR_DB_PASSWORD
-    """
-    import psycopg2
-    return psycopg2.connect(
-        host=os.environ.get("HR_DB_HOST", "localhost"),
-        port=int(os.environ.get("HR_DB_PORT", "5432")),
-        dbname=os.environ.get("HR_DB_NAME", "hr_db"),
-        user=os.environ.get("HR_DB_USER", "user"),
-        password=os.environ.get("HR_DB_PASSWORD", ""),
-        connect_timeout=5,
-        sslmode=os.environ.get("HR_DB_SSLMODE", "prefer"),
-    )
 
 
 # ── Data classes ───────────────────────────────────────────────────────────────
@@ -109,74 +91,30 @@ def _minutes_late(arrival: datetime, rules: ScheduleRules) -> int:
 
 def _get_employee_ids_by_classification(classification: Optional[str]) -> Optional[Set[int]]:
     """
-    Return a set of user_id integers matching the given classification code,
+    Return the set of user_id integers matching the classification code,
     or None if no filtering is needed (classification is None / "ALL").
-
-    Queries HR DB directly via psycopg2 (Django not available in FastAPI container).
-    Attendance.user_id = int(Employee.employee_id), e.g. "000079" → 79.
-
-    Runs synchronously — call via run_in_executor from async context.
+    Data comes from django_hr over HTTP.
     """
     if not classification or classification.upper() == "ALL":
         return None
-
     try:
-        conn = _get_hr_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT e.employee_id
-                    FROM employees_employee e
-                    JOIN classification c ON c.id_classification = e.classification_id
-                    WHERE c.classe = %s
-                      AND e.employee_id IS NOT NULL
-                    """,
-                    (classification,)
-                )
-                rows = cur.fetchall()
-        finally:
-            conn.close()
-
-        result = set(int(row[0]) for row in rows if row[0] is not None)
-
-        logger.warning(
-            f"[CLASSIFICATION FILTER] classification={classification!r} "
-            f"→ {len(result)} employee(s) found: {sorted(result)}"
+        data = hr_client.call(
+            "GET", "/api/internal/employee-ids/",
+            params={"classification": classification},
         )
-
-        return result
-
+        return set(int(x) for x in data["employee_ids"])
     except Exception as e:
         logger.error(
-            f"[CLASSIFICATION FILTER] Failed to query HR DB for "
-            f"classification={classification!r}: {e}",
+            f"[CLASSIFICATION FILTER] Failed for classification={classification!r}: {e}",
             exc_info=True,
         )
         return None
 
 
 def get_all_classifications() -> List[str]:
-    """
-    Return the list of distinct classification values from the HR database.
-    Queries HR DB directly via psycopg2.
-    Runs synchronously — wrap in run_in_executor if called from async context.
-    """
+    """Distinct classification values, from django_hr over HTTP."""
     try:
-        conn = _get_hr_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT DISTINCT classe FROM classification "
-                    "WHERE classe IS NOT NULL AND classe != \'\' "
-                    "ORDER BY classe"
-                )
-                rows = cur.fetchall()
-        finally:
-            conn.close()
-
-        return [row[0] for row in rows]
-
+        return hr_client.call("GET", "/api/internal/classifications/")["classifications"]
     except Exception as e:
         logger.error(f"[CLASSIFICATION] get_all_classifications failed: {e}", exc_info=True)
         return []
