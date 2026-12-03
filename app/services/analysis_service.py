@@ -34,7 +34,7 @@ LATE_THRESHOLD          = time(7, 37)  # UI late flag: arrival strictly after th
 
 
 # --------------------------------------------------
-# SCHEDULE RESOLVER  (reads hr_db with plain SQL)
+# SCHEDULE RESOLVER  (schedules come from django_hr over HTTP)
 # --------------------------------------------------
 @dataclass
 class ScheduleRules:

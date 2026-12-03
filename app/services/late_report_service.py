@@ -11,8 +11,8 @@ Performance strategy for 100+ employees:
 
 Classification filtering:
   Attendance.user_id = int(Employee.employee_id)  e.g. "000079" → 79
-  Django is NOT available in the FastAPI container — HR DB is queried
-  directly via psycopg2 using the HR_DB_* environment variables.
+  Employee data comes from the django_hr internal API (see hr_client.py);
+  this service has no access to the HR database.
 """
 
 import asyncio
