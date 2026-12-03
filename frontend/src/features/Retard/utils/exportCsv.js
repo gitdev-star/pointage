@@ -1,5 +1,8 @@
 // utils/exportCsv.js
-export function exportLateListCsv(lateRecords, employeeMap, getEmployeeName, filename = "retards_du_jour") {
+
+import { toLocalDateStr } from "./date";
+
+export function exportLateListCsv(lateRecords, employeeMap, getEmployeeName, filename = "retards_du_jour", date = null) {
   const extractTime = (arrival) => {
     if (!arrival) return "";
     const timePart = arrival.includes("T") ? arrival.split("T")[1] : arrival;
@@ -27,7 +30,7 @@ export function exportLateListCsv(lateRecords, employeeMap, getEmployeeName, fil
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${filename}_${new Date().toISOString().slice(0, 10)}.csv`;
+  link.download = `${filename}_${date || toLocalDateStr()}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

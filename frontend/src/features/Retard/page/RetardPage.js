@@ -7,6 +7,7 @@ import RetardFilters  from "../components/RetardFiltre";
 import RetardStatsBar from "../components/RetardStatusBar";
 import RetardTable    from "../components/RetardTable";
 import TodayLateList  from "../components/TodayLateList";
+import { toLocalDateStr } from "../utils/date";
 
 export default function RetardPage() {
   const {
@@ -21,7 +22,10 @@ export default function RetardPage() {
 
   // Pointages du jour uniquement — pas de stats/kpi/employeeMap dupliqué
   // const { allLateRecords, kpi, loading, page, setPage } = useTodayAttendance();
-  const { allLateRecords, kpi, loading: todayLoading } = useTodayAttendance();
+  const today = toLocalDateStr();
+  const [selectedDate, setSelectedDate] = useState(today);
+  const isToday = selectedDate === today;
+  const { allLateRecords, kpi, loading: todayLoading } = useTodayAttendance(selectedDate);
   const [selectedFactory, setSelectedFactory] = useState("ALL");
   // const PAGE_SIZE = 10;
 
@@ -187,7 +191,7 @@ console.log("employeeMap sample PBI1:",
       )}
 
       <div className="flex items-center gap-3">
-        <label className="text-sm font-medium text-gray-600">Filtrer par usine :</label>
+        <label className="flex flex-wrap items-center gap-3">Filtrer par usine :</label>
         <select
           value={selectedFactory}
           onChange={(e) => handleFactoryChange(e.target.value)}
@@ -204,6 +208,22 @@ console.log("employeeMap sample PBI1:",
             {filteredLateRecords.length} retard(s)
           </span>
         )}
+        <label className="text-sm font-medium text-gray-600">Date :</label>
+        <input
+          type="date"
+          value={selectedDate}
+          max={today}
+          onChange={(e) => setSelectedDate(e.target.value || today)}
+          className="border border-gray-200 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-orange-400"
+        />
+        {!isToday && (
+          <button
+            onClick={() => setSelectedDate(today)}
+            className="text-xs text-orange-600 font-medium bg-orange-50 px-3 py-2 rounded-xl hover:bg-orange-100 transition"
+          >
+            Aujourd'hui
+          </button>
+        )}
       </div>
 
         <TodayLateList
@@ -217,6 +237,7 @@ console.log("employeeMap sample PBI1:",
               : filteredLateRecords.length
           }
           employeeMap={employeeMap} 
+          date={selectedDate}
         />
     </div>
   );
