@@ -2,6 +2,7 @@ import React from "react";
 import { AlertTriangle, Clock, Download } from "lucide-react";
 import { useTodayLate } from "../hook/useTodayLate";
 import { exportLateListCsv } from "../utils/exportCsv"; // adapte le chemin selon ton arborescence
+import { toLocalDateStr } from "../utils/date";
 
 function extractTime(arrival) {
   if (!arrival) return null;
@@ -12,12 +13,16 @@ function extractTime(arrival) {
 export default function TodayLateList({
   lateRecords = [], kpi = {}, getEmployeeName, employeeMap = {},
   countOverride = null,
+  date = toLocalDateStr(),
 }) {
   const { lateList, count: kpiCount, threshold } = useTodayLate(lateRecords, kpi);
   const count = countOverride !== null ? countOverride : kpiCount;
-
+  const isToday = date === toLocalDateStr();
+  const dateLabel = new Date(`${date}T00:00:00`).toLocaleDateString("fr-FR", {
+    weekday: "long", day: "2-digit", month: "long", year: "numeric",
+  });
   const handleExport = () => {
-    exportLateListCsv(lateRecords, employeeMap, getEmployeeName);
+    exportLateListCsv(lateRecords, employeeMap, getEmployeeName, "retards_du_jour", date);
   };
 
   console.log("employe en reatrd:", lateRecords)
@@ -26,7 +31,9 @@ export default function TodayLateList({
       <div className="flex items-center justify-between px-5 py-4 border-b bg-orange-50">
         <div className="flex items-center gap-2">
           <AlertTriangle className="text-orange-500" size={20} />
-          <span className="font-semibold text-gray-800">Retards du jour</span>
+          <span className="font-semibold text-gray-800">
+            {isToday ? "Retards du jour" : `Retards du ${dateLabel}`}
+          </span>
           <span className="ml-2 px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 text-xs font-bold">
             {count}
           </span>
@@ -61,7 +68,9 @@ export default function TodayLateList({
             {lateRecords.length === 0 ? (
               <tr>
                 <td colSpan={3} className="p-8 text-center text-gray-400 text-sm">
-                  Aucun retard enregistré pour aujourd'hui 🎉
+                  {isToday
+                    ? "Aucun retard enregistré pour aujourd'hui"
+                    : "Aucun retard enregistré pour cette date"}
                 </td>
               </tr>
             ) : (
