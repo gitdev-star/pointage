@@ -26,3 +26,7 @@ pointage_structure.txt
 **/__pycache__
 **/.pytest_cache
 **/.ruff_cache
+**/.env
+**/.env.*
+!frontend/.env
+!frontend/.env.*
