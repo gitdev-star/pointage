@@ -1,3 +1,4 @@
+import re
 from io import BytesIO
 
 from rest_framework.viewsets import ModelViewSet
@@ -46,6 +47,8 @@ from .services.preparation_embauche import (
 from .services.fiche_poste import generer_fiche_poste
 
 from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 from rest_framework import (
     filters,
@@ -87,6 +90,7 @@ from .models import (
 
 from .permissions import (
     PermissionRecrutement,
+    PermissionRecrutementLecture,
     PermissionCompteRendu,
     acces_recrutement_complet,
     PermissionDemandeRecrutement,
@@ -113,18 +117,110 @@ from .serializers import (
     DOCUMENTS_RH_PAR_DEFAUT,
 )
 
-from datetime import datetime
+from datetime import datetime, time
 
 from django.db.models import (
     Count,
     F,
     IntegerField,
+    Max,
     Q,
     Sum,
     Value,
 )
 from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils.timezone import make_aware
+
+
+def date_cloture_par_embauches(processus):
+    """
+    Date de clôture d'un recrutement : la date d'embauche (début du contrat)
+    la plus récente parmi les embauches confirmées, hors désistements.
+    Midi heure locale, pour rester sur le bon jour quel que soit le fuseau.
+    Sans embauche confirmée, on garde la date du jour.
+    """
+    derniere_embauche = (
+        Embauche.objects
+        .filter(
+            candidat__processus=processus,
+            date_confirmation__isnull=False,
+            desistement__isnull=True,
+        )
+        .aggregate(derniere=Max("date_debut_contrat"))["derniere"]
+    )
+
+    if not derniere_embauche:
+        return timezone.now()
+
+    return make_aware(datetime.combine(derniere_embauche, time(12, 0)))
+
+
+def remplir_feuille_export(feuille, titre, entetes, lignes, total, colonnes_nombres):
+    """
+    Export Excel de la liste des processus : titre, en-tête bleu foncé,
+    lignes alternées et ligne de total (même présentation que les synthèses).
+    """
+    bleu_fonce = "1F2A44"
+    gris_ligne = "EEF2F7"
+    bleu_total = "DCE6F1"
+    bordure = Border(bottom=Side(style="thin", color="D9DEE7"))
+    nombre_colonnes = len(entetes)
+
+    feuille.title = re.sub(r"[\[\]:*?/\\]", "", titre)[:31] or "Export"
+    feuille.sheet_view.showGridLines = False
+
+    feuille.append([titre])
+    feuille.cell(row=1, column=1).font = Font(bold=True, size=14, color=bleu_fonce)
+    feuille.row_dimensions[1].height = 24
+    feuille.append([])
+
+    def alignement(index_colonne):
+        if index_colonne in colonnes_nombres:
+            return Alignment(horizontal="right", vertical="center")
+        return Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+    feuille.append(entetes)
+    for index, cellule in enumerate(feuille[3]):
+        cellule.font = Font(bold=True, color="FFFFFF")
+        cellule.fill = PatternFill("solid", fgColor=bleu_fonce)
+        cellule.alignment = alignement(index)
+    feuille.row_dimensions[3].height = 20
+
+    largeurs = [len(entete) for entete in entetes]
+
+    def valeur_cellule(valeur):
+        # Nombres gardés tels quels ; texte jamais interprété comme formule
+        if isinstance(valeur, bool) or valeur is None:
+            return "" if valeur is None else ("Oui" if valeur else "Non")
+        if isinstance(valeur, (int, float)):
+            return valeur
+        texte = str(valeur)[:500]
+        return " " + texte if texte.startswith("=") else texte
+
+    def ajouter_ligne(valeurs, fond=None, gras=False):
+        valeurs = [valeur_cellule(valeur) for valeur in list(valeurs)[:nombre_colonnes]]
+        valeurs += [""] * (nombre_colonnes - len(valeurs))
+        feuille.append(valeurs)
+        for index, cellule in enumerate(feuille[feuille.max_row]):
+            cellule.alignment = alignement(index)
+            cellule.border = bordure
+            if fond:
+                cellule.fill = PatternFill("solid", fgColor=fond)
+            if gras:
+                cellule.font = Font(bold=True)
+            largeurs[index] = max(largeurs[index], len(str(valeurs[index] or "")))
+
+    for numero, ligne in enumerate(lignes):
+        if isinstance(ligne, list):
+            ajouter_ligne(ligne, fond=gris_ligne if numero % 2 == 0 else None)
+
+    if isinstance(total, list):
+        ajouter_ligne(total, fond=bleu_total, gras=True)
+
+    for index, largeur in enumerate(largeurs, start=1):
+        feuille.column_dimensions[get_column_letter(index)].width = min(max(largeur + 4, 10), 45)
+
+    feuille.freeze_panes = "A4"
 
 
 # Tableau de bord : causes de l'écart (postes demandés non encore recrutés),
@@ -1925,8 +2021,9 @@ class ProcessusRecrutementViewSet(
                 numero_etape
                 == processus.nombre_etapes
             ):
+                # Date de la dernière embauche, et non le jour du clic
                 nouvelle_date_cloture = (
-                    timezone.now()
+                    date_cloture_par_embauches(processus)
                 )
 
                 # Recherche d'une reprise qui n'a
@@ -2144,6 +2241,67 @@ class ProcessusRecrutementViewSet(
         reponse["Content-Disposition"] = (
             f'attachment; filename="{nom_fichier}"'
         )
+        return reponse
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="export-excel",
+        permission_classes=[PermissionRecrutementLecture],
+    )
+    def export_excel(self, request):
+        """
+        Liste des processus : export Excel des résultats filtrés à l'écran
+        (recrutements en cours, clôturés ou la liste elle-même).
+        L'écran envoie les lignes déjà filtrées ; le serveur met en forme.
+        """
+        feuilles = request.data.get("feuilles")
+
+        if not isinstance(feuilles, list) or not 1 <= len(feuilles) <= 5:
+            return Response(
+                {"detail": "Aucune donnée à exporter."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        workbook = Workbook()
+        workbook.remove(workbook.active)
+
+        for feuille_data in feuilles:
+            entetes = feuille_data.get("entetes") or []
+            lignes = feuille_data.get("lignes") or []
+
+            if not entetes or len(lignes) > 5000:
+                return Response(
+                    {"detail": "Export impossible : données invalides."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            remplir_feuille_export(
+                workbook.create_sheet(),
+                titre=str(feuille_data.get("titre") or "Export")[:100],
+                entetes=[str(entete) for entete in entetes],
+                lignes=lignes,
+                total=feuille_data.get("total"),
+                colonnes_nombres=set(feuille_data.get("colonnes_nombres") or []),
+            )
+
+        sortie = BytesIO()
+        workbook.save(sortie)
+
+        nom_fichier = re.sub(
+            r"[^A-Za-z0-9_.-]+",
+            "_",
+            str(request.data.get("nom_fichier") or "export_recrutement"),
+        )[:80]
+
+        reponse = HttpResponse(
+            sortie.getvalue(),
+            content_type=(
+                "application/vnd.openxmlformats-"
+                "officedocument.spreadsheetml.sheet"
+            ),
+        )
+        reponse["Content-Disposition"] = f'attachment; filename="{nom_fichier}.xlsx"'
         return reponse
 
 

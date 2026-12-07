@@ -58,6 +58,26 @@ class PermissionRecrutement(BasePermission):
             view,
         )
 
+class PermissionRecrutementLecture(BasePermission):
+    """
+    Actions de consultation envoyées en POST (export Excel) :
+    le droit de lecture du recrutement suffit.
+    """
+
+    message = PermissionRecrutement.message
+
+    def has_permission(self, request, view):
+        if is_service_request(request):
+            return True
+
+        profil = get_hr_profile(request)
+
+        if not profil or not profil.is_active:
+            return False
+
+        return profil.has_perm("recruitment_read") or profil.has_perm("recruitment_write")
+
+
 def acces_recrutement_complet(request, view):
     """
     Accès habituel du module Recrutement (directeur,

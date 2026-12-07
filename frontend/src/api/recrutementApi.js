@@ -617,6 +617,25 @@ const recrutementApi = {
     return response.data;
   },
 
+  // Liste des processus : export Excel des résultats filtrés
+  // (le serveur ne fait que la mise en forme).
+  async exporterProcessusExcel(nomFichier, feuilles) {
+    const response = await hrClient.post(
+      "recruitment/processus/export-excel/",
+      { nom_fichier: nomFichier, feuilles },
+      { responseType: "blob" }
+    );
+
+    const url = window.URL.createObjectURL(response.data);
+    const lien = document.createElement("a");
+    lien.href = url;
+    lien.download = `${nomFichier}.xlsx`;
+    document.body.appendChild(lien);
+    lien.click();
+    lien.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
   async changerStatutProcessus(processusId, statut, motifPause = "") {
     const response = await hrClient.post(
       `recruitment/processus/${processusId}/changer-statut/`,

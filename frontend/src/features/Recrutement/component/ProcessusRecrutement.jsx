@@ -13,6 +13,7 @@ import {
   ChevronRight,
   CirclePlay,
   Clock3,
+  FileSpreadsheet,
   Loader2,
   MessageSquarePlus,
   PauseCircle,
@@ -101,6 +102,128 @@ function jourLocal(value) {
   const jour = String(date.getDate()).padStart(2, "0");
 
   return `${date.getFullYear()}-${mois}-${jour}`;
+}
+
+// ── Export Excel des résultats filtrés ──
+
+const SITE_TOUS = "Tous sites";
+
+// Regroupe par site / département / poste et additionne les effectifs
+function regrouperParPoste(liste, champs) {
+  const groupes = new Map();
+
+  liste.forEach((item) => {
+    const site = item.site || SITE_TOUS;
+    const cle = [site, item.departement, item.poste].join("|");
+    const groupe =
+      groupes.get(cle) ||
+      { site, departement: item.departement, poste: item.poste, valeurs: champs.map(() => 0) };
+
+    champs.forEach((champ, index) => {
+      groupe.valeurs[index] += Number(item[champ]) || 0;
+    });
+    groupes.set(cle, groupe);
+  });
+
+  // « Tous sites » en dernier, puis ordre alphabétique
+  return [...groupes.values()].sort(
+    (a, b) =>
+      (a.site === SITE_TOUS) - (b.site === SITE_TOUS) ||
+      a.site.localeCompare(b.site, "fr") ||
+      a.departement.localeCompare(b.departement, "fr") ||
+      a.poste.localeCompare(b.poste, "fr")
+  );
+}
+
+function feuilleParPoste(titre, liste, entetesNombres, champs) {
+  const groupes = regrouperParPoste(liste, champs);
+  const totaux = champs.map((_, index) =>
+    groupes.reduce((somme, groupe) => somme + groupe.valeurs[index], 0)
+  );
+
+  return {
+    titre,
+    entetes: ["Site", "Département", "Poste", ...entetesNombres],
+    lignes: groupes.map((groupe) => [
+      groupe.site,
+      groupe.departement,
+      groupe.poste,
+      ...groupe.valeurs,
+    ]),
+    // Total : nombre de postes, puis la somme de chaque effectif
+    total: ["Total", "", groupes.length, ...totaux],
+    colonnes_nombres: champs.map((_, index) => 3 + index),
+  };
+}
+
+function feuilleListe(liste) {
+  return {
+    titre: "Processus de recrutement",
+    entetes: [
+      "Référence", "Poste", "Département", "Contrat", "Site demandeur",
+      "Besoin initial", "Recrutés", "Restant", "Validation", "Date de demande",
+      "Clôture initiale", "Reprise", "Clôture après reprise", "Progression",
+      "Statut", "Blocage",
+    ],
+    lignes: liste.map((item) => [
+      item.reference,
+      item.poste,
+      item.departement,
+      item.typeContrat,
+      item.site || "—",
+      item.nombreDemande,
+      item.nombreRecrute,
+      item.besoinRestant,
+      formatDate(item.dateValidation),
+      formatDate(item.dateDemande),
+      formatDate(item.dateClotureInitiale),
+      formatDate(item.dateRepriseRecrutement),
+      formatDate(item.dateClotureApresDesistement),
+      `${item.etapesTerminees}/${item.nombreEtapes} étapes`,
+      STATUS_CONFIG[item.statut]?.label || item.statut,
+      item.commentaireBlocage || "",
+    ]),
+    total: null,
+    colonnes_nombres: [5, 6, 7],
+  };
+}
+
+const EXPORTS = {
+  en_cours: {
+    libelle: "Recrutements en cours",
+    fichier: "recrutements_en_cours",
+    feuille: (liste) =>
+      feuilleParPoste(
+        "Recrutements en cours",
+        liste.filter((item) => item.statut !== "CLOTURE"),
+        ["Effectif visé", "Reste à recruter"],
+        ["nombreDemande", "besoinRestant"]
+      ),
+  },
+  clotures: {
+    libelle: "Recrutements clôturés",
+    fichier: "recrutements_clotures",
+    feuille: (liste) =>
+      feuilleParPoste(
+        "Recrutements clôturés",
+        liste.filter((item) => item.statut === "CLOTURE"),
+        ["Effectif clôturé"],
+        ["nombreRecrute"]
+      ),
+  },
+  liste: {
+    libelle: "Liste des processus",
+    fichier: "processus_recrutement",
+    feuille: feuilleListe,
+  },
+};
+
+// Modèle d'export selon le filtre de statut : Clôturé → clôturés,
+// Tous les statuts → la liste, autres statuts → recrutements en cours
+function typeExport(statut) {
+  if (statut === "CLOTURE") return "clotures";
+  if (statut === "TOUS") return "liste";
+  return "en_cours";
 }
 
 function obtenirNombreTotal(demande) {
@@ -553,6 +676,9 @@ export default function ProcessusRecrutement() {
 
   const [erreur, setErreur] = useState("");
 
+  // Export Excel des résultats filtrés
+  const [exportEnCours, setExportEnCours] = useState(false);
+
   // Commentaire de blocage en cours de modification
   const [edition, setEdition] = useState(null);
   const [enregistrementCommentaire, setEnregistrementCommentaire] =
@@ -666,8 +792,13 @@ useEffect(() => {
         site === "TOUS" ||
         item.site === site;
 
-            // Filtre par date de demande (bornes incluses)
-      const jour = jourLocal(item.dateDemande);
+            // Filtre par date (bornes incluses) : date de clôture pour les
+      // processus clôturés, date de demande pour les autres statuts
+      const jour = jourLocal(
+        statut === "CLOTURE"
+          ? item.dateClotureApresDesistement || item.dateClotureInitiale
+          : item.dateDemande
+      );
       const correspondDate =
         (!dateDebut || (jour && jour >= dateDebut)) &&
         (!dateFin || (jour && jour <= dateFin));
@@ -703,6 +834,31 @@ useEffect(() => {
         .sort((a, b) => a.localeCompare(b, "fr")),
     [processus]
   );
+
+  // Exporte les résultats du filtre ; le modèle dépend du statut choisi
+  const exporter = async () => {
+    const config = EXPORTS[typeExport(statut)];
+    const feuille = config.feuille(processusFiltres);
+
+    if (feuille.lignes.length === 0) {
+      setErreur(`Aucun résultat à exporter pour « ${config.libelle} » avec ces filtres.`);
+      return;
+    }
+
+    setExportEnCours(true);
+    setErreur("");
+
+    try {
+      await recrutementApi.exporterProcessusExcel(
+        `${config.fichier}_${jourLocal(new Date())}`,
+        [feuille]
+      );
+    } catch (error) {
+      setErreur("Impossible de générer le fichier Excel.");
+    } finally {
+      setExportEnCours(false);
+    }
+  };
 
   const ouvrirProcessus = (id) => {
     navigate(
@@ -774,6 +930,23 @@ useEffect(() => {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+          {/* Export Excel des résultats filtrés (modèle selon le statut) */}
+          <button
+            type="button"
+            onClick={exporter}
+            disabled={chargement || exportEnCours}
+            title={`Exporter : ${EXPORTS[typeExport(statut)].libelle}`}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-600 bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportEnCours ? (
+              <Loader2 size={17} className="animate-spin" />
+            ) : (
+              <FileSpreadsheet size={17} />
+            )}
+            Exporter Excel
+          </button>
+
           <button
             type="button"
             onClick={() =>
@@ -802,6 +975,7 @@ useEffect(() => {
 
             Actualiser
           </button>
+          </div>
         </div>
 
         {/* Erreur */}
@@ -885,10 +1059,6 @@ useEffect(() => {
             <option value="RELANCE_DESISTEMENT">
               Relancé suite à un désistement
             </option>
-
-            <option value="TERMINE">
-              Terminés
-            </option>
           </select>
 
           <select
@@ -914,8 +1084,12 @@ useEffect(() => {
             ))}
           </select>
 
-          {/* Date de demande : du … au … */}
+          {/* Date de clôture (statut Clôturé) ou de demande : du … au … */}
           <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+            <span className="text-xs font-medium text-slate-500">
+              {statut === "CLOTURE" ? "Date de clôture" : "Date de demande"}
+            </span>
+
             <label className="flex items-center gap-2">
               Du
               <input
