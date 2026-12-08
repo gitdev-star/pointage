@@ -611,7 +611,7 @@ function RequiredLabel({ text }) {
 
 
 
-{/* Champs affichés uniquement si l'employé est marqué "Parti" */}
+{/* Champs affichés uniquement si l'employé est « Inactif » (parti) */}
 {formData.status === "TERMINATED" && (
   <Row cols="1fr 1fr">
     <TextField

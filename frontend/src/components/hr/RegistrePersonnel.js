@@ -4,7 +4,7 @@ import hrClient from '../../api/hrClient';
 const STATUS_COLORS = {
   ACTIVE:     { bg: '#e8f5e9', color: '#2e7d32', label: 'Actif' },
   INACTIVE:   { bg: '#f5f5f5', color: '#616161', label: 'Inactif' },
-  TERMINATED: { bg: '#fce4ec', color: '#c62828', label: 'Parti' },
+  TERMINATED: { bg: '#f5f5f5', color: '#616161', label: 'Inactif' },
   ON_LEAVE:   { bg: '#fff8e1', color: '#f57f17', label: 'En conge' },
 };
 
@@ -164,8 +164,7 @@ export default function RegistrePersonnel() {
         <select value={filters.status} onChange={e => setFilter('status', e.target.value)} style={selSt}>
           <option value="">All statuses</option>
           <option value="ACTIVE">Active</option>
-          <option value="INACTIVE">Inactive</option>
-          <option value="TERMINATED">Terminated</option>
+          <option value="TERMINATED">Inactif</option>
           <option value="ON_LEAVE">On Leave</option>
         </select>
         <select value={filters.contract_type} onChange={e => setFilter('contract_type', e.target.value)} style={selSt}>

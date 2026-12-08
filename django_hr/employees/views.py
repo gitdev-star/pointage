@@ -450,7 +450,8 @@ class DepartmentViewSet(AuditedModelViewSet):
 
 
 # ── Embauches sur une période (filtre, récapitulatif par site, export) ────────
-STATUTS_FR = {"ACTIVE": "Actif", "INACTIVE": "Inactif", "ON_LEAVE": "En congé", "TERMINATED": "Parti"}
+# Les personnes parties (TERMINATED) s'affichent « Inactif »
+STATUTS_FR = {"ACTIVE": "Actif", "INACTIVE": "Inactif", "ON_LEAVE": "En congé", "TERMINATED": "Inactif"}
 CONTRATS_FR = {"CDI": "CDI", "CDD": "CDD", "INTERN": "Stage", "PART": "Temps partiel", "SEASONAL": "Saisonnier"}
 
 
@@ -762,7 +763,7 @@ class EmployeeViewSet(viewsets.ModelViewSet):
             "embauche_du": embauche_du.isoformat(),
             "embauche_au": embauche_au.isoformat(),
             "total": sum(site["nombre"] for site in sites),
-            "partis": sum(1 for site in sites for e in site["employes"] if e["statut"] == "Parti"),
+            "partis": sum(1 for site in sites for e in site["employes"] if e["statut"] == STATUTS_FR["TERMINATED"]),
             "sites": sites,
         })
 

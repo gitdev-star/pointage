@@ -75,7 +75,7 @@ export default function BulkDebauche() {
       <Typography variant="h5" fontWeight={700} mb={1}>🚪 Débauche en masse</Typography>
       <Typography variant="body2" color="text.secondary" mb={3}>
         Collez les matricules à traiter (retour à la ligne, virgule ou espace).
-        Chaque matricule sera passé au statut « Terminated », ce qui déclenche
+        Chaque matricule sera passé au statut « Inactif », ce qui déclenche
         automatiquement la suppression sur toutes les pointeuses. Action irréversible.
       </Typography>
 
@@ -135,7 +135,7 @@ export default function BulkDebauche() {
                     <TableCell>
                       {r.state === "pending" && <Chip size="small" label="En attente" />}
                       {r.state === "running" && <Chip size="small" label="En cours..." color="info" />}
-                      {r.state === "done" && <Chip size="small" label={r.hors_rh ? "Hors RH" : "Terminated"} color="success" />}
+                      {r.state === "done" && <Chip size="small" label={r.hors_rh ? "Hors RH" : "Inactif"} color="success" />}
                       {r.state === "error" && <Chip size="small" label="Erreur" color="error" />}
                     </TableCell>
                     <TableCell>
@@ -168,7 +168,7 @@ export default function BulkDebauche() {
         <DialogContent>
           <Typography sx={{ mb: 2 }}>
             Vous êtes sur le point de passer <strong>{ids.length}</strong> employé(s)
-            au statut « Terminated », ce qui les supprimera automatiquement de toutes
+            au statut « Inactif », ce qui les supprimera automatiquement de toutes
             les pointeuses. Cette action est irréversible.
           </Typography>
           <TextField

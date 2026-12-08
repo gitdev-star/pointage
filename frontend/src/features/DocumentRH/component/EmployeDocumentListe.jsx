@@ -8,8 +8,7 @@ import { formatDateFR } from "../../../utils/dateUtils";
 const STATUTS = {
   ACTIVE:     { label: "Actif",    color: "success" },
   ON_LEAVE:   { label: "En congé", color: "warning" },
-  INACTIVE:   { label: "Inactif",  color: "default" },
-  TERMINATED: { label: "Parti",    color: "error" },
+  TERMINATED: { label: "Inactif",  color: "default" },
 };
 
 

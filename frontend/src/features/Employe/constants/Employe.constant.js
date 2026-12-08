@@ -2,9 +2,9 @@
 
 export const EMPLOYEE_STATUSES = {
   ACTIVE:     { label: "Actif",     chipColor: "success", tw: { bg: "bg-green-50",  text: "text-green-800"  } },
-  INACTIVE:   { label: "Inactif",   chipColor: "default", tw: { bg: "bg-gray-100",  text: "text-gray-600"   } },
   ON_LEAVE:   { label: "En congé",  chipColor: "warning", tw: { bg: "bg-amber-50",  text: "text-amber-800"  } },
-  TERMINATED: { label: "Parti",     chipColor: "error",   tw: { bg: "bg-red-50",    text: "text-red-800"    } },
+  // Personnes parties : valeur interne TERMINATED, affichée « Inactif »
+  TERMINATED: { label: "Inactif",   chipColor: "default", tw: { bg: "bg-gray-100",  text: "text-gray-600"   } },
 };
 
 // Raccourcis pour les cas où on n'a besoin que du label ou de la couleur MUI

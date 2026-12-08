@@ -157,10 +157,10 @@ export default function RecapEmbauchesPeriode({ filters, onPeriodeChange }) {
           InputLabelProps={{ shrink: true }}
         />
         <FormControl size="small" sx={{ minWidth: 190 }}>
-          <InputLabel>Personnes parties</InputLabel>
+          <InputLabel>Personnes inactives</InputLabel>
           <Select
             value={exclurePartis ? "exclues" : "incluses"}
-            label="Personnes parties"
+            label="Personnes inactives"
             onChange={(e) => changerPartis(e.target.value === "exclues")}
           >
             <MenuItem value="incluses">Incluses</MenuItem>
@@ -185,7 +185,7 @@ export default function RecapEmbauchesPeriode({ filters, onPeriodeChange }) {
               label={
                 `${recap.total} personne(s) embauchée(s) du ${formaterDate(recap.embauche_du)}` +
                 ` au ${formaterDate(recap.embauche_au)}` +
-                (recap.partis ? ` (dont ${recap.partis} partie(s) depuis)` : "")
+                (recap.partis ? ` (dont ${recap.partis} inactive(s) depuis)` : "")
               }
             />
             {recap.total > 0 && (
@@ -213,8 +213,8 @@ export default function RecapEmbauchesPeriode({ filters, onPeriodeChange }) {
         <div className="mt-3">
           <p className="mb-2 text-xs text-slate-500">
             {periode.exclurePartis
-              ? "Détail par site, sans les personnes parties depuis."
-              : "Détail par site. Les personnes parties depuis sont comprises."}
+              ? "Détail par site, sans les personnes devenues inactives."
+              : "Détail par site. Les personnes devenues inactives sont comprises."}
           </p>
           {recap.sites.map((site) => (
             <Accordion key={site.site} disableGutters variant="outlined">

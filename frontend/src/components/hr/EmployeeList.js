@@ -27,7 +27,7 @@ const STATUS_COLORS = {
   ACTIVE: "success", INACTIVE: "default", ON_LEAVE: "warning", TERMINATED: "error",
 };
 const STATUS_LABELS = {
-  ACTIVE: "Actif", INACTIVE: "Inactif", ON_LEAVE: "En congé", TERMINATED: "Résilié",
+  ACTIVE: "Actif", INACTIVE: "Inactif", ON_LEAVE: "En congé", TERMINATED: "Inactif",
 };
 const CONTRACT_LABELS = {
   CDI: "CDI", CDD: "CDD", INTERN: "Stage", PART: "Temps partiel", SEASONAL: "Saisonnier",

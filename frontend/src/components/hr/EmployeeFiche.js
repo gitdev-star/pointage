@@ -19,7 +19,7 @@ import hrClient           from "../../api/hrClient";
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const STATUS_COLORS  = { ACTIVE: "success", INACTIVE: "default", ON_LEAVE: "warning", TERMINATED: "error" };
-const STATUS_LABELS  = { ACTIVE: "Actif", INACTIVE: "Inactif", ON_LEAVE: "En congé", TERMINATED: "Résilié" };
+const STATUS_LABELS  = { ACTIVE: "Actif", INACTIVE: "Inactif", ON_LEAVE: "En congé", TERMINATED: "Inactif" };
 const CONTRACT_LABELS = { CDI: "CDI", CDD: "CDD", INTERN: "Stage", PART: "Temps partiel", SEASONAL: "Saisonnier" };
 const LEAVE_STATUS_COLORS = { PENDING: "warning", APPROVED: "success", REJECTED: "error", CANCELLED: "default" };
 const MONTHS = ["Jan","Fév","Mar","Avr","Mai","Jun","Jul","Aoû","Sep","Oct","Nov","Déc"];
@@ -27,7 +27,7 @@ const MONTHS = ["Jan","Fév","Mar","Avr","Mai","Jun","Jul","Aoû","Sep","Oct","N
 const STATUS_STYLE = {
   ACTIVE:     { bg: "#e8f5e9", color: "#2e7d32", label: "Actif" },
   INACTIVE:   { bg: "#f5f5f5", color: "#616161", label: "Inactif" },
-  TERMINATED: { bg: "#fce4ec", color: "#c62828", label: "Parti" },
+  TERMINATED: { bg: "#f5f5f5", color: "#616161", label: "Inactif" },
   ON_LEAVE:   { bg: "#fff8e1", color: "#f57f17", label: "En congé" },
 };
 const CONTRACT_STYLE = {
