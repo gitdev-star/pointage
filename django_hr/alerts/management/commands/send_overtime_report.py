@@ -9,7 +9,10 @@ from django.utils import timezone
 from employees.models import Employee
 from alerts.models import LateAlertAssignment
 from alerts.email_utils import MONTH_NAMES_FR
-from alerts.overtime_email import format_heures, notify_overtime_report
+from alerts.overtime_email import (
+    format_heures, hs_par_semaine, libelle_semaine, notify_overtime_report,
+    seuil_hebdo, semaines_de_periode,
+)
 
 ATTENDANCE_SERVICE_URL = os.environ.get("ATTENDANCE_SERVICE_URL", "http://reports:8080")
 
@@ -57,6 +60,8 @@ class Command(BaseCommand):
             today = timezone.localdate()
 
         debut, fin, label, slug = _periode(options["periode"], today)
+        semaines = semaines_de_periode(debut, fin)
+        seuil = seuil_hebdo()
         self.stdout.write(f"Heures supplémentaires — {label} ({debut} → {fin})")
 
         try:
@@ -111,6 +116,7 @@ class Command(BaseCommand):
                 "overtime_hours": o["overtime_hours"],
                 "overtime_days":  o["overtime_days"],
                 "days":           o.get("days", []),
+                "weeks":          hs_par_semaine(o.get("days", []), semaines),
             })
             factory_objects[emp.factory_id] = emp.factory
 
@@ -131,11 +137,16 @@ class Command(BaseCommand):
             entry = recipients_by_factory.get(factory_id)
             dest = f"to={entry['to']} cc={entry['cc']}" if entry and entry["to"] else "aucun destinataire"
             self.stdout.write(f"  {factory.name} : {len(rows)} employe(s), {format_heures(total)} — {dest}")
+            for r in rows:
+                for semaine, heures in zip(semaines, r["weeks"]):
+                    if heures > seuil:
+                        self.stdout.write(f"    ⚠ {r['employee_id']} {r['full_name']} : "
+                                          f"{format_heures(heures)} (semaine du {libelle_semaine(semaine)})")
 
             if options["dry_run"] or not entry or not entry["to"]:
                 continue
             ok = notify_overtime_report(factory, label, slug, rows,
-                                        recipients=entry["to"], cc=entry["cc"])
+                                        recipients=entry["to"], cc=entry["cc"], semaines=semaines)
             if ok:
                 sent += 1
             else:
