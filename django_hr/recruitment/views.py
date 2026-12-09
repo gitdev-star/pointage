@@ -1,4 +1,5 @@
 import re
+from collections import defaultdict
 from io import BytesIO
 
 from rest_framework.viewsets import ModelViewSet
@@ -130,6 +131,227 @@ from django.db.models import (
 )
 from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils.timezone import make_aware
+
+
+SITE_TOUS = "Tous sites"
+
+
+def date_cloture_affichee(processus, desistements):
+    """
+    Même règle que la liste des processus : la clôture après reprise
+    si un désistement a relancé le recrutement, sinon la première
+    clôture (avant désistement), sinon la date de clôture du processus.
+    """
+    for desistement in reversed(desistements):
+        if (
+            desistement["relancer_recrutement"]
+            and desistement["date_nouvelle_cloture"]
+        ):
+            return desistement["date_nouvelle_cloture"]
+
+    for desistement in desistements:
+        if desistement["date_cloture_initiale"]:
+            return desistement["date_cloture_initiale"]
+
+    return processus.date_cloture
+
+
+def synthese_par_site(request, debut, fin):
+    """
+    Synthèse du tableau de bord, par site :
+    - ouvertures : effectif demandé des processus dont la demande
+      date de la période ;
+    - effectif en cours / reste à recruter : tous les processus non
+      clôturés aujourd'hui, quelle que soit leur date d'ouverture ;
+    - volume clôturé : recrutés des processus clôturés sur la période.
+    Et la liste des postes ouverts sur la période (statut actuel).
+    """
+    processus_liste = list(
+        filtrer_perimetre_recrutement(
+            request,
+            ProcessusRecrutement.objects.select_related(
+                "demande__factory",
+                "demande__departement",
+                "demande__poste",
+            ),
+            prefixe="demande__",
+        )
+    )
+    ids = [processus.pk for processus in processus_liste]
+
+    recrutes = dict(
+        Candidat.objects
+        .filter(
+            processus_id__in=ids,
+            statut=Candidat.Statut.EMBAUCHE,
+        )
+        .values("processus_id")
+        .annotate(nombre=Count("id"))
+        .values_list("processus_id", "nombre")
+    )
+
+    desistements = defaultdict(list)
+    for desistement in (
+        DesistementEmbauche.objects
+        .filter(embauche__candidat__processus_id__in=ids)
+        .order_by("date_enregistrement", "pk")
+        .values(
+            "embauche__candidat__processus_id",
+            "relancer_recrutement",
+            "date_cloture_initiale",
+            "date_nouvelle_cloture",
+        )
+    ):
+        desistements[
+            desistement["embauche__candidat__processus_id"]
+        ].append(desistement)
+
+    sites = defaultdict(
+        lambda: {
+            "ouvertures": 0,
+            "effectif_en_cours": 0,
+            "reste_a_recruter": 0,
+            "volume_cloture": 0,
+        }
+    )
+    postes = defaultdict(int)
+
+    for processus in processus_liste:
+        demande = processus.demande
+        site = (
+            demande.factory.name
+            if demande.factory_id
+            else SITE_TOUS
+        )
+        effectif = demande.nombre_total
+        nombre_recrute = recrutes.get(processus.pk, 0)
+        cloture = (
+            processus.statut
+            == ProcessusRecrutement.Statut.CLOTURE
+        )
+
+        if (
+            demande.date_creation
+            and debut <= demande.date_creation < fin
+        ):
+            sites[site]["ouvertures"] += effectif
+            postes[
+                (
+                    site,
+                    (
+                        demande.departement.name
+                        if demande.departement_id
+                        else "Non renseigné"
+                    ),
+                    (
+                        demande.poste.name
+                        if demande.poste_id
+                        else "Poste non renseigné"
+                    ),
+                    processus.get_statut_display(),
+                )
+            ] += effectif
+
+        if not cloture:
+            sites[site]["effectif_en_cours"] += effectif
+            sites[site]["reste_a_recruter"] += max(
+                effectif - nombre_recrute,
+                0,
+            )
+        else:
+            date_cloture = date_cloture_affichee(
+                processus,
+                desistements.get(processus.pk, []),
+            )
+            if date_cloture and debut <= date_cloture < fin:
+                sites[site]["volume_cloture"] += nombre_recrute
+
+    def ordre_site(nom):
+        # « Tous sites » en dernier, puis ordre alphabétique
+        return (nom == SITE_TOUS, nom.lower())
+
+    return {
+        "sites": [
+            {"site": nom, **valeurs}
+            for nom, valeurs in sorted(
+                sites.items(),
+                key=lambda item: ordre_site(item[0]),
+            )
+            if any(valeurs.values())
+        ],
+        "postes_ouverts": [
+            {
+                "site": site,
+                "departement": departement,
+                "poste": poste,
+                "statut": statut,
+                "effectif": effectif,
+            }
+            for (site, departement, poste, statut), effectif in sorted(
+                postes.items(),
+                key=lambda item: (
+                    ordre_site(item[0][0]),
+                    item[0][1].lower(),
+                    item[0][2].lower(),
+                    item[0][3],
+                ),
+            )
+        ],
+    }
+
+
+NOMS_MOIS_MINUSCULES = [
+    "janvier", "février", "mars", "avril", "mai", "juin", "juillet",
+    "août", "septembre", "octobre", "novembre", "décembre",
+]
+
+
+def ecrire_tableau_synthese(feuille, ligne, titre, entetes, lignes, total,
+                            colonnes_nombres, largeurs):
+    """
+    Écrit un tableau à partir de la ligne donnée (titre, en-tête bleu
+    foncé, lignes alternées, total) et renvoie la ligne suivante libre.
+    """
+    bleu_fonce = "1F2A44"
+    bordure = Border(bottom=Side(style="thin", color="D9DEE7"))
+
+    def ecrire(numero, valeurs, police=None, fond=None):
+        for colonne, valeur in enumerate(valeurs, start=1):
+            if isinstance(valeur, str) and valeur[:1] in ("=", "+", "-", "@"):
+                valeur = " " + valeur
+            cellule = feuille.cell(row=numero, column=colonne, value=valeur)
+            cellule.alignment = Alignment(
+                horizontal=(
+                    "right" if colonne - 1 in colonnes_nombres else "left"
+                ),
+                vertical="center",
+                wrap_text=True,
+            )
+            cellule.border = bordure
+            if police:
+                cellule.font = police
+            if fond:
+                cellule.fill = PatternFill("solid", fgColor=fond)
+            largeurs[colonne] = max(
+                largeurs.get(colonne, 0),
+                len(str(valeur if valeur is not None else "")),
+            )
+
+    titre_cellule = feuille.cell(row=ligne, column=1, value=titre)
+    titre_cellule.font = Font(bold=True, size=14, color=bleu_fonce)
+    feuille.row_dimensions[ligne].height = 24
+    ligne += 2
+
+    ecrire(ligne, entetes, Font(bold=True, color="FFFFFF"), bleu_fonce)
+    feuille.row_dimensions[ligne].height = 30
+    ligne += 1
+
+    for numero, valeurs in enumerate(lignes):
+        ecrire(ligne, valeurs, fond="EEF2F7" if numero % 2 == 0 else None)
+        ligne += 1
+
+    ecrire(ligne, total, Font(bold=True), "DCE6F1")
+    return ligne + 3
 
 
 def date_cloture_par_embauches(processus):
@@ -512,12 +734,12 @@ def lire_redacteurs_compte_rendu(valeur, obligatoire=True):
     return profils
 
 
-EXTENSIONS_CV = {".pdf", ".doc", ".docx"}
+EXTENSIONS_CV = {".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg"}
 TAILLE_MAX_CV = 10 * 1024 * 1024
 
 
 def lire_cv(fichier):
-    """CV joint à la planification : PDF ou Word, 10 Mo au plus."""
+    """CV joint à la planification : PDF, Word ou image, 10 Mo au plus."""
     if not fichier:
         return None
 
@@ -525,7 +747,10 @@ def lire_cv(fichier):
 
     if extension not in EXTENSIONS_CV:
         raise drf_serializers.ValidationError({
-            "cv": "Le CV doit être un fichier PDF ou Word (.doc, .docx)."
+            "cv": (
+                "Le CV doit être un fichier PDF, Word (.doc, .docx) "
+                "ou une image (.png, .jpg, .jpeg)."
+            )
         })
 
     if fichier.size > TAILLE_MAX_CV:
@@ -715,6 +940,9 @@ class DemandeRecrutementViewSet(
                     ((timezone.localdate().month - 1) // 3) + 1,
                 )
             )
+
+            mois_filtre = request.query_params.get("mois")
+            mois_filtre = int(mois_filtre) if mois_filtre else None
         except (TypeError, ValueError):
             return Response(
                 {
@@ -739,6 +967,26 @@ class DemandeRecrutementViewSet(
 
         mois_debut = ((trimestre - 1) * 3) + 1
 
+        if mois_filtre is not None and not (
+            mois_debut <= mois_filtre < mois_debut + 3
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "Le mois doit faire partie "
+                        "du trimestre choisi."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Un mois choisi : la période devient ce mois seul.
+        nombre_mois = 3
+
+        if mois_filtre is not None:
+            mois_debut = mois_filtre
+            nombre_mois = 1
+
         debut = make_aware(
             datetime(
                 annee,
@@ -747,7 +995,7 @@ class DemandeRecrutementViewSet(
             )
         )
 
-        if trimestre == 4:
+        if mois_debut + nombre_mois > 12:
             fin = make_aware(
                 datetime(
                     annee + 1,
@@ -759,7 +1007,7 @@ class DemandeRecrutementViewSet(
             fin = make_aware(
                 datetime(
                     annee,
-                    mois_debut + 3,
+                    mois_debut + nombre_mois,
                     1,
                 )
             )
@@ -940,7 +1188,7 @@ class DemandeRecrutementViewSet(
             }
             for numero in range(
                 mois_debut,
-                mois_debut + 3,
+                mois_debut + nombre_mois,
             )
         ]
 
@@ -948,6 +1196,7 @@ class DemandeRecrutementViewSet(
             {
                 "annee": annee,
                 "trimestre": trimestre,
+                "mois_filtre": mois_filtre,
                 "mois": mois,
                 "departements": departements,
                 "indicateurs": {
@@ -977,8 +1226,141 @@ class DemandeRecrutementViewSet(
                     debut,
                     fin,
                 ),
+                # Synthèse par site et postes ouverts sur la période.
+                "synthese": synthese_par_site(
+                    request,
+                    debut,
+                    fin,
+                ),
             }
         )
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="tableau-de-bord/export",
+    )
+    def export_tableau_de_bord(self, request):
+        """
+        Export Excel de la synthèse du tableau de bord : « Synthèse par
+        site » et « Postes ouverts » sur une feuille, avec les mêmes
+        filtres (année, trimestre, mois) et les mêmes chiffres qu'à l'écran.
+        """
+        reponse_tableau = self.tableau_de_bord(request)
+
+        if reponse_tableau.status_code != 200:
+            return reponse_tableau
+
+        donnees = reponse_tableau.data
+        synthese = donnees["synthese"]
+        annee = donnees["annee"]
+        mois_filtre = donnees["mois_filtre"]
+
+        if mois_filtre:
+            nom_mois = NOMS_MOIS_MINUSCULES[mois_filtre - 1]
+            periode = f"en {nom_mois}"
+            suffixe = f"{annee}_{mois_filtre:02d}_{nom_mois}"
+            libelle = f"{nom_mois} {annee}"
+        else:
+            trimestre = donnees["trimestre"]
+            rang = "1er" if trimestre == 1 else f"{trimestre}e"
+            periode = f"au {rang} trimestre"
+            suffixe = f"{annee}_T{trimestre}"
+            libelle = f"{rang} trimestre {annee}"
+
+        sites = synthese["sites"]
+        postes = synthese["postes_ouverts"]
+        champs = [
+            "ouvertures",
+            "effectif_en_cours",
+            "reste_a_recruter",
+            "volume_cloture",
+        ]
+
+        workbook = Workbook()
+        feuille = workbook.active
+        feuille.title = "Synthèse"
+        feuille.sheet_view.showGridLines = False
+        largeurs = {}
+
+        ligne = ecrire_tableau_synthese(
+            feuille,
+            1,
+            "Synthèse par site",
+            [
+                "Site",
+                f"Ouvertures {periode}",
+                "Effectif visé en cours",
+                "Reste à recruter",
+                "Volume clôturé",
+            ],
+            [
+                [site["site"]] + [site[champ] for champ in champs]
+                for site in sites
+            ],
+            ["Total"] + [
+                sum(site[champ] for site in sites)
+                for champ in champs
+            ],
+            [1, 2, 3, 4],
+            largeurs,
+        )
+
+        ecrire_tableau_synthese(
+            feuille,
+            ligne,
+            f"Postes ouverts {periode}",
+            [
+                "Site",
+                "Département",
+                "Poste",
+                "Effectif visé",
+                "Statut",
+            ],
+            [
+                [
+                    poste["site"],
+                    poste["departement"],
+                    poste["poste"],
+                    poste["effectif"],
+                    poste["statut"],
+                ]
+                for poste in postes
+            ],
+            [
+                "Total",
+                "",
+                len(postes),
+                sum(poste["effectif"] for poste in postes),
+                "",
+            ],
+            [3],
+            largeurs,
+        )
+
+        for colonne, largeur in largeurs.items():
+            feuille.column_dimensions[
+                get_column_letter(colonne)
+            ].width = min(max(largeur + 4, 12), 45)
+
+        feuille.oddHeader.center.text = (
+            f"Tableau de bord du recrutement — {libelle}"
+        )
+
+        sortie = BytesIO()
+        workbook.save(sortie)
+
+        reponse = HttpResponse(
+            sortie.getvalue(),
+            content_type=(
+                "application/vnd.openxmlformats-officedocument"
+                ".spreadsheetml.sheet"
+            ),
+        )
+        reponse["Content-Disposition"] = (
+            f'attachment; filename="synthese_recrutement_{suffixe}.xlsx"'
+        )
+        return reponse
 
     def perform_create(self, serializer):
         demande = serializer.save()
@@ -2967,7 +3349,7 @@ class CandidatViewSet(
 
         if not cv and not candidat.cv:
             raise drf_serializers.ValidationError({
-                "cv": "Joignez le CV du candidat (PDF ou Word)."
+                "cv": "Joignez le CV du candidat (PDF, Word ou image)."
             })
 
         # Pour l'invitation Outlook : déjà envoyée si l'entretien

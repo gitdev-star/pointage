@@ -628,7 +628,7 @@ const nombreRetenus =
     // CV obligatoire, sauf s'il a déjà été joint
     if (!cvsEntretien[candidat.id] && !candidat.cv_nom) {
       setErreur(
-        "Joignez le CV du candidat (PDF ou Word)."
+        "Joignez le CV du candidat (PDF, Word ou image)."
       );
       return;
     }
@@ -1122,7 +1122,7 @@ const candidatModifie =
                     <input
                       key={`cv-${candidat.id}-${cleChampCv}`}
                       type="file"
-                      accept=".pdf,.doc,.docx"
+                      accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
                       onChange={(event) => {
                         const fichier =
                           event.target.files?.[0] || null;
@@ -1138,7 +1138,7 @@ const candidatModifie =
                     />
 
                     <p className="mt-1 text-xs text-slate-500">
-                      PDF ou Word, 10 Mo au plus. Il est joint à l’invitation
+                      PDF, Word ou image (PNG, JPG), 10 Mo au plus. Il est joint à l’invitation
                       Outlook et au mail de compte rendu, et les rédacteurs
                       peuvent le télécharger depuis le compte rendu.
                       {candidat.cv_nom

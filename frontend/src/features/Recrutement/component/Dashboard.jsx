@@ -19,6 +19,7 @@ import {
   BriefcaseBusiness,
   Building2,
   CalendarDays,
+  FileSpreadsheet,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -45,6 +46,212 @@ const TRIMESTRES = [
     label: "4e trimestre",
   },
 ];
+
+
+const NOMS_MOIS = [
+  "janvier", "février", "mars", "avril", "mai", "juin",
+  "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+];
+
+// Badges de statut, mêmes couleurs que la liste des processus
+const BADGES_STATUT = {
+  "Pas commencé": "bg-slate-100 text-slate-700 ring-slate-200",
+  "En cours": "bg-blue-50 text-blue-700 ring-blue-200",
+  "En pause": "bg-amber-50 text-amber-700 ring-amber-200",
+  "Clôturé": "bg-emerald-50 text-emerald-700 ring-emerald-200",
+};
+
+const INDICATEURS_SITE = [
+  { champ: "ouvertures", libelle: "Ouvertures", couleur: "text-blue-700" },
+  { champ: "effectif_en_cours", libelle: "Effectif visé en cours", couleur: "text-slate-900" },
+  { champ: "reste_a_recruter", libelle: "Reste à recruter", couleur: "text-orange-600" },
+  { champ: "volume_cloture", libelle: "Volume clôturé", couleur: "text-emerald-600" },
+];
+
+function CarteSite({ titre, valeurs, total = false }) {
+  const enCours = Number(valeurs.effectif_en_cours) || 0;
+  const reste = Number(valeurs.reste_a_recruter) || 0;
+  // Avancement des recrutements en cours : postes déjà pourvus
+  const avancement = enCours > 0
+    ? Math.round(((enCours - reste) / enCours) * 100)
+    : 0;
+
+  return (
+    <div
+      className={`rounded-xl border p-4 shadow-sm ${
+        total
+          ? "border-[#1F2A44] bg-[#1F2A44] text-white"
+          : "border-slate-200 bg-white"
+      }`}
+    >
+      <div className="mb-3 flex items-center justify-between">
+        <span className={`text-base font-bold ${total ? "text-white" : "text-slate-900"}`}>
+          {titre}
+        </span>
+        {total && (
+          <span className="rounded-full bg-white/15 px-2 py-0.5 text-xs">
+            Tous les sites
+          </span>
+        )}
+      </div>
+
+      <dl className="space-y-1.5">
+        {INDICATEURS_SITE.map((item) => (
+          <div key={item.champ} className="flex items-baseline justify-between gap-3">
+            <dt className={`text-sm ${total ? "text-slate-200" : "text-slate-500"}`}>
+              {item.libelle}
+            </dt>
+            <dd className={`text-lg font-semibold ${total ? "text-white" : item.couleur}`}>
+              {Number(valeurs[item.champ]) || 0}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      <div className="mt-3">
+        <div className={`mb-1 flex justify-between text-xs ${total ? "text-slate-200" : "text-slate-500"}`}>
+          <span>Avancement des recrutements en cours</span>
+          <span className="font-semibold">{avancement} %</span>
+        </div>
+        <div className={`h-2 overflow-hidden rounded-full ${total ? "bg-white/20" : "bg-slate-100"}`}>
+          <div
+            className={`h-full rounded-full ${total ? "bg-emerald-300" : "bg-emerald-500"}`}
+            style={{ width: `${avancement}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SyntheseParSite({ synthese, periode, onExporter, exportEnCours }) {
+  const sites = synthese?.sites || [];
+
+  const totaux = INDICATEURS_SITE.reduce((resultat, item) => ({
+    ...resultat,
+    [item.champ]: sites.reduce(
+      (somme, site) => somme + (Number(site[item.champ]) || 0),
+      0
+    ),
+  }), {});
+
+  return (
+    <div className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+        <div>
+          <h2 className="font-semibold text-slate-900">Synthèse par site</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Ouvertures et volume clôturé {periode} ; effectif en cours et reste
+            à recruter : tous les recrutements non clôturés à ce jour.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onExporter}
+          disabled={exportEnCours}
+          title="Synthèse par site et postes ouverts, selon les filtres choisis"
+          className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <FileSpreadsheet size={16} />
+          {exportEnCours ? "Export…" : "Exporter Excel"}
+        </button>
+      </div>
+
+      {sites.length === 0 ? (
+        <p className="text-sm text-slate-500">
+          Aucune donnée pour la période sélectionnée.
+        </p>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {sites.map((site) => (
+            <CarteSite key={site.site} titre={site.site} valeurs={site} />
+          ))}
+          <CarteSite titre="Total" valeurs={totaux} total />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PostesOuverts({ synthese, periode }) {
+  const postes = synthese?.postes_ouverts || [];
+  const effectifTotal = postes.reduce(
+    (somme, item) => somme + (Number(item.effectif) || 0),
+    0
+  );
+  const th = "sticky top-0 z-10 bg-[#1F2A44] px-3 py-2 text-xs font-semibold text-white";
+
+  return (
+    <div className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-semibold text-slate-900">Postes ouverts {periode}</h2>
+        <span className="text-sm text-slate-500">
+          {postes.length} poste(s) — {effectifTotal} personne(s) visée(s)
+        </span>
+      </div>
+
+      {postes.length === 0 ? (
+        <p className="text-sm text-slate-500">
+          Aucun poste ouvert sur la période sélectionnée.
+        </p>
+      ) : (
+        <div className="max-h-[440px] overflow-y-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className={`${th} text-left`}>Site</th>
+                <th className={`${th} text-left`}>Département</th>
+                <th className={`${th} text-left`}>Poste</th>
+                <th className={`${th} text-right`}>Effectif visé</th>
+                <th className={`${th} text-left`}>Statut</th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {postes.map((item, index) => (
+                <tr
+                  key={`${item.site}-${item.departement}-${item.poste}-${item.statut}`}
+                  className={`${index % 2 === 0 ? "bg-white" : "bg-slate-50"} hover:bg-blue-50/50`}
+                >
+                  <td className="px-3 py-2 text-sm font-medium text-slate-900">{item.site}</td>
+                  <td className="px-3 py-2 text-sm text-slate-600">{item.departement}</td>
+                  <td className="px-3 py-2 text-sm text-slate-700">{item.poste}</td>
+                  <td className="px-3 py-2 text-right text-sm font-semibold text-slate-900">
+                    {item.effectif}
+                  </td>
+                  <td className="px-3 py-2">
+                    <span
+                      className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ${
+                        BADGES_STATUT[item.statut] || BADGES_STATUT["Pas commencé"]
+                      }`}
+                    >
+                      {item.statut}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+
+            <tfoot>
+              <tr className="sticky bottom-0 bg-[#DCE6F1]">
+                <td className="px-3 py-2 text-sm font-semibold text-slate-900">Total</td>
+                <td />
+                <td className="px-3 py-2 text-sm font-semibold text-slate-900">
+                  {postes.length} poste(s)
+                </td>
+                <td className="px-3 py-2 text-right text-sm font-semibold text-slate-900">
+                  {effectifTotal}
+                </td>
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
 
 
 function StatCard({
@@ -153,6 +360,9 @@ export default function DashboardRecrutement() {
     String(trimestreActuel)
   );
 
+  // Mois facultatif dans le trimestre : "" = tout le trimestre
+  const [mois, setMois] = useState("");
+
   const [
     donnees,
     setDonnees,
@@ -178,6 +388,25 @@ export default function DashboardRecrutement() {
     setErreur,
   ] = useState("");
 
+  const [exportEnCours, setExportEnCours] = useState(false);
+
+  const exporterSynthese = async () => {
+    setExportEnCours(true);
+    setErreur("");
+
+    try {
+      await recrutementApi.exporterSyntheseTableauDeBord({
+        annee: Number(annee),
+        trimestre: Number(trimestre),
+        mois: mois ? Number(mois) : undefined,
+      });
+    } catch (error) {
+      setErreur("Impossible d’exporter la synthèse.");
+    } finally {
+      setExportEnCours(false);
+    }
+  };
+
 
   useEffect(() => {
     let composantActif = true;
@@ -194,6 +423,7 @@ export default function DashboardRecrutement() {
                 annee: Number(annee),
                 trimestre:
                   Number(trimestre),
+                mois: mois ? Number(mois) : undefined,
               });
 
           if (composantActif) {
@@ -207,6 +437,10 @@ export default function DashboardRecrutement() {
 
               explicationEcart:
                 resultat?.explication_ecart ||
+                null,
+
+              synthese:
+                resultat?.synthese ||
                 null,
 
               indicateurs: {
@@ -265,6 +499,7 @@ export default function DashboardRecrutement() {
             mois: [],
             departements: [],
             explicationEcart: null,
+            synthese: null,
             indicateurs: {
               total_demandes: 0,
               total_personnes: 0,
@@ -285,7 +520,7 @@ export default function DashboardRecrutement() {
     return () => {
       composantActif = false;
     };
-  }, [annee, trimestre]);
+  }, [annee, trimestre, mois]);
 
 
   const anneesDisponibles =
@@ -364,6 +599,19 @@ export default function DashboardRecrutement() {
   );
 
 
+  // Les 3 mois du trimestre choisi, pour le filtre par mois
+  const moisDuTrimestre = [0, 1, 2].map(
+    (decalage) => (Number(trimestre) - 1) * 3 + 1 + decalage
+  );
+
+  const libelleTrimestre =
+    TRIMESTRES.find((item) => item.value === trimestre)?.label || "";
+
+  // « en novembre » ou « au 4e trimestre »
+  const periodeSynthese = mois
+    ? `en ${NOMS_MOIS[Number(mois) - 1]}`
+    : `au ${libelleTrimestre}`;
+
   const moisAvecDonnees =
     donnees.mois.some(
       (item) =>
@@ -383,7 +631,7 @@ export default function DashboardRecrutement() {
           </h1>
 
           <p className="mt-1 text-sm text-slate-500">
-            Suivi trimestriel des besoins
+            Suivi trimestriel ou mensuel des besoins
             et des recrutements réalisés
           </p>
         </div>
@@ -420,11 +668,12 @@ export default function DashboardRecrutement() {
 
           <select
             value={trimestre}
-            onChange={(event) =>
+            onChange={(event) => {
               setTrimestre(
                 event.target.value
-              )
-            }
+              );
+              setMois("");
+            }}
             disabled={chargement}
             className="min-w-[170px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -438,6 +687,23 @@ export default function DashboardRecrutement() {
                 </option>
               )
             )}
+          </select>
+
+          <select
+            value={mois}
+            onChange={(event) =>
+              setMois(event.target.value)
+            }
+            disabled={chargement}
+            className="min-w-[170px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <option value="">Tous les mois</option>
+            {moisDuTrimestre.map((numero) => (
+              <option key={numero} value={String(numero)}>
+                {NOMS_MOIS[numero - 1].charAt(0).toUpperCase() +
+                  NOMS_MOIS[numero - 1].slice(1)}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -507,6 +773,15 @@ export default function DashboardRecrutement() {
       </div>
 
       {!chargement && (
+        <SyntheseParSite
+          synthese={donnees.synthese}
+          periode={periodeSynthese}
+          onExporter={exporterSynthese}
+          exportEnCours={exportEnCours}
+        />
+      )}
+
+      {!chargement && (
         <ExplicationEcart
           explication={
             donnees.explicationEcart
@@ -527,8 +802,8 @@ export default function DashboardRecrutement() {
 
             <p className="mt-1 text-sm text-slate-500">
               Recrutements réalisés
-              pendant le trimestre
-              sélectionné
+              pendant la période
+              sélectionnée
             </p>
           </div>
 
@@ -728,6 +1003,13 @@ export default function DashboardRecrutement() {
           )}
         </div>
       </div>
+
+      {!chargement && (
+        <PostesOuverts
+          synthese={donnees.synthese}
+          periode={periodeSynthese}
+        />
+      )}
     </div>
   );
 }

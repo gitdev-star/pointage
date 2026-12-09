@@ -82,6 +82,7 @@ const recrutementApi = {
   async obtenirTableauDeBord({
   annee,
   trimestre,
+  mois,
 }) {
   const response = await hrClient.get(
     `${DEMANDES_URL}tableau-de-bord/`,
@@ -89,6 +90,8 @@ const recrutementApi = {
       params: {
         annee,
         trimestre,
+        // Mois facultatif : vide = tout le trimestre
+        ...(mois ? { mois } : {}),
       },
     }
   );
@@ -619,6 +622,35 @@ const recrutementApi = {
 
   // Liste des processus : export Excel des résultats filtrés
   // (le serveur ne fait que la mise en forme).
+  async exporterSyntheseTableauDeBord({ annee, trimestre, mois }) {
+    const response = await hrClient.get(
+      `${DEMANDES_URL}tableau-de-bord/export/`,
+      {
+        params: {
+          annee,
+          trimestre,
+          ...(mois ? { mois } : {}),
+        },
+        responseType: "blob",
+      }
+    );
+
+    // Nom du fichier donné par le serveur (période incluse)
+    const entete = response.headers?.["content-disposition"] || "";
+    const nomFichier =
+      entete.match(/filename="([^"]+)"/)?.[1] ||
+      "synthese_recrutement.xlsx";
+
+    const url = window.URL.createObjectURL(response.data);
+    const lien = document.createElement("a");
+    lien.href = url;
+    lien.download = nomFichier;
+    document.body.appendChild(lien);
+    lien.click();
+    lien.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
   async exporterProcessusExcel(nomFichier, feuilles) {
     const response = await hrClient.post(
       "recruitment/processus/export-excel/",
