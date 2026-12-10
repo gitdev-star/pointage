@@ -7,6 +7,7 @@ from employees.models import Department, Employee
 
 from .models import (
     ajouter_jours_ouvres,
+    delai_minimum_recrutement,
     DemandeRecrutement,
     ProcessusRecrutement,
     OffreRecrutement,
@@ -509,9 +510,13 @@ class DemandeRecrutementSerializer(
         )
 
         if not instance and date_prevue:
+            # 15 jours ouvrés pour un cadre, 5 pour un ouvrier
+            delai = delai_minimum_recrutement(
+                donnees.get("type_recrutement")
+            )
             date_minimale = ajouter_jours_ouvres(
                 timezone.localdate(),
-                5,
+                delai,
             )
 
             if date_prevue < date_minimale:
@@ -520,7 +525,8 @@ class DemandeRecrutementSerializer(
                         "date_prevue_recrutement": (
                             "La date doit respecter "
                             "un délai minimum de "
-                            "5 jours ouverts."
+                            f"{delai} jours ouvrés "
+                            "(week-ends non comptés)."
                         )
                     }
                 )

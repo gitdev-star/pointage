@@ -71,7 +71,7 @@ from rest_framework.parsers import (
 from rest_framework.response import Response
 
 from accounts.permissions import get_hr_profile
-from audit_log.utils import log_action
+from audit_log.utils import diff_dict, log_action, snapshot
 
 from .models import (
     DemandeRecrutement,
@@ -815,6 +815,32 @@ def entretien_a_rediger(candidat):
     )
 
 
+def valeur_audit(valeur):
+    """Valeur enregistrable dans le journal (JSON) : fichiers, objets
+    liés et listes deviennent du texte ou des identifiants."""
+    if valeur is None or isinstance(valeur, (str, int, float, bool)):
+        return valeur
+    if isinstance(valeur, (list, tuple, set)):
+        return [valeur_audit(element) for element in valeur]
+    if isinstance(valeur, dict):
+        return {cle: valeur_audit(element) for cle, element in valeur.items()}
+    if hasattr(valeur, "pk"):
+        return valeur.pk
+    if hasattr(valeur, "isoformat"):
+        return valeur.isoformat()
+    if hasattr(valeur, "name") and hasattr(valeur, "storage"):
+        return valeur.name or ""
+    return str(valeur)
+
+
+def instantane_audit(instance):
+    """Champs de l'objet, prêts à être comparés avant / après."""
+    return {
+        cle: valeur_audit(valeur)
+        for cle, valeur in snapshot(instance).items()
+    }
+
+
 class ViewSetRecrutementBase(
     viewsets.ModelViewSet
 ):
@@ -842,12 +868,15 @@ class ViewSetRecrutementBase(
         )
 
     def perform_update(self, serializer):
+        # Journal : champs modifiés (avant / après)
+        avant = instantane_audit(serializer.instance)
         instance = serializer.save()
 
         log_action(
             self.request,
             instance,
             "UPDATE",
+            diff_dict(avant, instantane_audit(instance)),
         )
 
     def perform_destroy(self, instance):
@@ -2143,19 +2172,15 @@ class ProcessusRecrutementViewSet(
                         f"{candidat.nom_complet}."
                     )
 
-                notification_non_envoyee = (
-                    taches
-                    .filter(
-                        notification_email_envoyee=False
-                    )
-                    .first()
-                )
-
-                if notification_non_envoyee:
+                # Les mails aux services sont facultatifs,
+                # mais au moins un service doit être prévenu.
+                if not taches.filter(
+                    notification_email_envoyee=True
+                ).exists():
                     return (
-                        "La notification du service "
-                        f"« {notification_non_envoyee.get_service_display()} » "
-                        "n’a pas encore été envoyée pour "
+                        "Envoyez la demande de préparation à "
+                        "au moins un service (IT, Comptabilité "
+                        "ou RH) pour "
                         f"{candidat.nom_complet}."
                     )
 

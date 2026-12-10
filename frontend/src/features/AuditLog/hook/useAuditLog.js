@@ -8,6 +8,16 @@ const ACTION_OPTIONS = [
   { value: "CREATE", label: "Création" },
   { value: "UPDATE", label: "Modification" },
   { value: "DELETE", label: "Suppression" },
+  // Recrutement
+  { value: "VALIDATE",    label: "Validation directeur" },
+  { value: "APPROVE_DRH", label: "Approbation DRH" },
+  { value: "REJECT_DRH",  label: "Rejet DRH" },
+  { value: "STEP_DONE",   label: "Étape terminée" },
+  { value: "INT_PLAN",    label: "Entretien planifié" },
+  { value: "INT_DONE",    label: "Entretien réalisé" },
+  { value: "CR_SEND",     label: "Compte rendu envoyé" },
+  { value: "MAIL_RETRY",  label: "Notification envoyée" },
+  { value: "DESISTEMENT", label: "Désistement" },
 ];
 
 export function useAuditLog() {

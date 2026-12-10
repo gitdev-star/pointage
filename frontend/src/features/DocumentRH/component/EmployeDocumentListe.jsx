@@ -24,8 +24,6 @@ export default function EmployeeDocumentTable({
   onToggleAll,
 }) {
 
-  console.log("employe:", employees)
-
   return (
     <Paper elevation={2}>
        <TableContainer sx={{ maxHeight: 520, overflow: "auto" }}>
@@ -45,6 +43,7 @@ export default function EmployeeDocumentTable({
               <TableCell><strong>Poste</strong></TableCell>
               <TableCell><strong>Date d'embauche</strong></TableCell>
               <TableCell><strong>Département</strong></TableCell>
+              <TableCell><strong>Site</strong></TableCell>
               <TableCell><strong>Statut</strong></TableCell>
             </TableRow>
           </TableHead>
@@ -52,13 +51,13 @@ export default function EmployeeDocumentTable({
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={7} align="center" sx={{ py: 5 }}>
+                <TableCell colSpan={8} align="center" sx={{ py: 5 }}>
                   <CircularProgress size={28} />
                 </TableCell>
               </TableRow>
             ) : employees.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={7} align="center" sx={{ py: 5 }}>
+                <TableCell colSpan={8} align="center" sx={{ py: 5 }}>
                   Aucun employé trouvé
                 </TableCell>
               </TableRow>
@@ -84,6 +83,7 @@ export default function EmployeeDocumentTable({
                   <TableCell>{emp.job_title_name || emp.job_title || "—"}</TableCell>
                   <TableCell>{formatDateFR(emp.hire_date)}</TableCell>
                   <TableCell>{emp.department_name || "—"}</TableCell>
+                  <TableCell>{emp.factory_name || "—"}</TableCell>
                   <TableCell>
                     <Chip
                       size="small"

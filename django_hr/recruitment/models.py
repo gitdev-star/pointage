@@ -19,6 +19,19 @@ def generer_reference_compte_rendu():
         f"CR-CADRE-{annee}-{identifiant}"
     )
 
+# Délai minimum entre la demande et la date prévue du recrutement,
+# en jours ouvrés (samedi et dimanche non comptés).
+DELAI_MINIMUM_JOURS_OUVRES = 5
+DELAI_MINIMUM_JOURS_OUVRES_CADRE = 15
+
+
+def delai_minimum_recrutement(type_recrutement):
+    """15 jours ouvrés pour un cadre, 5 pour les autres recrutements."""
+    if type_recrutement == "CADRE":
+        return DELAI_MINIMUM_JOURS_OUVRES_CADRE
+    return DELAI_MINIMUM_JOURS_OUVRES
+
+
 def ajouter_jours_ouvres(date_depart, nombre_jours):
     """
     Ajoute des jours ouvrés à une date.
@@ -388,9 +401,12 @@ class DemandeRecrutement(models.Model):
             not self.pk
             and self.date_prevue_recrutement
         ):
+            delai = delai_minimum_recrutement(
+                self.type_recrutement
+            )
             date_minimale = ajouter_jours_ouvres(
                 timezone.localdate(),
-                5,
+                delai,
             )
 
             if (
@@ -399,7 +415,7 @@ class DemandeRecrutement(models.Model):
             ):
                 erreurs["date_prevue_recrutement"] = (
                     "La date doit respecter un délai "
-                    "minimum de 5 jours ouvrés."
+                    f"minimum de {delai} jours ouvrés."
                 )
 
         if erreurs:

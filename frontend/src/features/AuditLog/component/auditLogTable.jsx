@@ -12,6 +12,21 @@ const ACTION_META = {
   DELETE:  { label: "Suppression",  color: "error" },
   APPROVE: { label: "Approbation",  color: "success" },
   REJECT:  { label: "Rejet",        color: "error" },
+  // Recrutement
+  VALIDATE:    { label: "Validation directeur",     color: "success" },
+  APPROVE_DRH: { label: "Approbation DRH",          color: "success" },
+  REJECT_DRH:  { label: "Rejet DRH",                color: "error" },
+  STEP_DONE:   { label: "Étape terminée",           color: "info" },
+  INT_PLAN:    { label: "Entretien planifié",       color: "info" },
+  INT_DONE:    { label: "Entretien réalisé",        color: "info" },
+  CR_CREATE:   { label: "Compte rendu créé",        color: "success" },
+  CR_UPDATE:   { label: "Compte rendu modifié",     color: "primary" },
+  CR_DELETE:   { label: "Compte rendu supprimé",    color: "error" },
+  CR_PDF:      { label: "Compte rendu téléchargé",  color: "default" },
+  CR_SEND:     { label: "Compte rendu envoyé",      color: "success" },
+  TEST_DEL:    { label: "Fiche de test supprimée",  color: "error" },
+  MAIL_RETRY:  { label: "Notification envoyée",     color: "info" },
+  DESISTEMENT: { label: "Désistement",              color: "warning" },
 };
 
 const MODEL_LABELS = {
@@ -25,6 +40,19 @@ const MODEL_LABELS = {
   factory:        "Usine",
   poste:          "Poste",
   classification: "Classification",
+  // Recrutement
+  demanderecrutement:        "Demande de recrutement",
+  processusrecrutement:      "Processus de recrutement",
+  offrerecrutement:          "Offre de recrutement",
+  publicationoffre:          "Publication d'offre",
+  fichetransparence:         "Fiche de transparence",
+  candidat:                  "Candidat",
+  retourrhcandidat:          "Retour RH candidat",
+  documentcandidat:          "Document candidat",
+  embauche:                  "Embauche",
+  desistementembauche:       "Désistement",
+  compterenduentretiencadre: "Compte rendu d'entretien",
+  tachepreparationembauche:  "Préparation d'embauche",
 };
 
 function formatModelName(name) {

@@ -379,10 +379,14 @@ export default function FormulaireDemandeRecrutement({
 
   const dateDemande = dateDuJour();
 
+  // Délai minimum en jours ouvrés : 15 pour un cadre, 5 sinon
+  const delaiMinimum =
+    form.type_recrutement === "CADRE" ? 15 : 5;
+
   const dateMinimaleRecrutement =
     ajouterJoursOuvrables(
       dateDemande,
-      5
+      delaiMinimum
     );
 
 
@@ -499,6 +503,22 @@ export default function FormulaireDemandeRecrutement({
 
       if (name === "factory") {
         nouveauFormulaire.departement = "";
+      }
+
+      // Cadre : date pré-remplie à demande + 15 jours ouvrés
+      // (une date plus tardive déjà choisie est conservée)
+      if (name === "type_recrutement" && value === "CADRE") {
+        const dateMinimaleCadre =
+          ajouterJoursOuvrables(dateDemande, 15);
+
+        if (
+          !nouveauFormulaire.date_prevue_recrutement ||
+          nouveauFormulaire.date_prevue_recrutement <
+            dateMinimaleCadre
+        ) {
+          nouveauFormulaire.date_prevue_recrutement =
+            dateMinimaleCadre;
+        }
       }
 
       if (
@@ -1171,7 +1191,11 @@ export default function FormulaireDemandeRecrutement({
                   {formaterDate(
                     dateMinimaleRecrutement
                   )}
-                  . Les week-ends ne sont pas
+                  {" "}({delaiMinimum} jours ouvrés
+                  {form.type_recrutement === "CADRE"
+                    ? " pour un cadre"
+                    : ""}
+                  ). Les week-ends ne sont pas
                   comptés.
                 </p>
               </div>

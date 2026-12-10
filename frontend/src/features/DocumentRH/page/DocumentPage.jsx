@@ -6,6 +6,7 @@ import {
   Box, Typography,
 } from "@mui/material";
 import SearchIcon from "@mui/icons-material/Search";
+import FileDownloadIcon from "@mui/icons-material/FileDownload";
 import hrClient from "../../../api/hrClient";
 import EmployeeDocumentTable from "../component/EmployeDocumentListe";
 
@@ -46,6 +47,29 @@ const DOC_EXTRA_FIELDS = {
   ],
 };
 
+// Statuts affichés dans l'export CSV
+const STATUTS_CSV = {
+  ACTIVE: "Actif",
+  ON_LEAVE: "En congé",
+  INACTIVE: "Inactif",
+  TERMINATED: "Inactif",
+};
+
+const TYPES_CONTRAT_CSV = { CDI: "CDI", CDD: "CDD" };
+
+// Valeur CSV : séparateur « ; », guillemets doublés, jamais de formule Excel
+function celluleCsv(valeur) {
+  let texte = valeur == null ? "" : String(valeur);
+  if (/^[=+\-@]/.test(texte)) texte = ` ${texte}`;
+  return /[";\n\r]/.test(texte) ? `"${texte.replace(/"/g, '""')}"` : texte;
+}
+
+function dateCsv(valeur) {
+  if (!valeur) return "";
+  const [annee, mois, jour] = String(valeur).slice(0, 10).split("-");
+  return jour ? `${jour}/${mois}/${annee}` : String(valeur);
+}
+
 const SINGLE_EMPLOYEE_ONLY = ["convocation_cdd", "convocation_cdi", "suspension", "fin_cdd_terme", "essai_non_concluant"];
 
 export default function DocumentsRHPage() {
@@ -62,9 +86,29 @@ export default function DocumentsRHPage() {
   const [refMonth, setRefMonth] = useState(currentMonth);
   const [cddType, setCddType] = useState(""); // "" | "cdd_3" | "cdd_6" | "cdd_12" | "cdd_18"
   const [extraValues, setExtraValues] = useState({}); // { [docType]: { [fieldKey]: value } }
+  const [factories, setFactories] = useState([]);
+  const [siteId, setSiteId] = useState(""); // "" = tous les sites
+  const [exportEnCours, setExportEnCours] = useState(false);
+
+  useEffect(() => {
+    hrClient.get("employees/factories/?page_size=200")
+      .then((res) => setFactories(res.data.results || res.data || []))
+      .catch(() => setFactories([]));
+  }, []);
 
   const updateExtraValue = (type, key, value) =>
     setExtraValues((prev) => ({ ...prev, [type]: { ...prev[type], [key]: value } }));
+
+// Filtres envoyés à l'API (liste affichée et export CSV)
+const filtresApi = () => ({
+  search: search || undefined,
+  factory: siteId || undefined,
+  contract_type: cddType ? "CDD" : undefined,
+  ref_month: cddType ? refMonth : undefined,
+  anciennete_months: cddType
+    ? CDD_ANCIENNETE_TYPES.find((t) => t.value === cddType)?.months
+    : undefined,
+});
 
 const fetchEmployees = async () => {
   setLoading(true); setError("");
@@ -73,12 +117,7 @@ const fetchEmployees = async () => {
       params: {
         page: page + 1,
         page_size: rowsPerPage,
-        search: search || undefined,
-        contract_type: cddType ? "CDD" : undefined,
-        ref_month: cddType ? refMonth : undefined,
-        anciennete_months: cddType
-        ? CDD_ANCIENNETE_TYPES.find((t) => t.value === cddType)?.months
-        : undefined,
+        ...filtresApi(),
       },
     });
     const data = res.data;
@@ -90,7 +129,62 @@ const fetchEmployees = async () => {
   } finally { setLoading(false); }
 };
 
-useEffect(() => { fetchEmployees(); }, [page, search, cddType, refMonth]);
+useEffect(() => { fetchEmployees(); }, [page, search, cddType, refMonth, siteId]);
+
+// Export CSV de tous les résultats du filtre (toutes les pages)
+const exporterCsv = async () => {
+  setExportEnCours(true); setError("");
+  try {
+    const tous = [];
+    for (let numero = 1; numero <= 100; numero += 1) {
+      const res = await hrClient.get("employees/", {
+        params: { page: numero, page_size: 1000, ...filtresApi() },
+      });
+      const data = res.data;
+      const lot = Array.isArray(data) ? data : (data.results || []);
+      tous.push(...lot);
+      if (Array.isArray(data) || !data.next) break;
+    }
+
+    const entetes = [
+      "Matricule", "Nom", "Prénom", "Poste", "Date d'embauche",
+      "Département", "Site", "Type de contrat", "Statut",
+    ];
+    const lignes = tous.map((emp) => [
+      emp.employee_id,
+      emp.last_name,
+      emp.first_name,
+      emp.job_title_name || emp.job_title || "",
+      dateCsv(emp.hire_date),
+      emp.department_name || "",
+      emp.factory_name || "",
+      TYPES_CONTRAT_CSV[emp.contract_type] || emp.contract_type || "",
+      STATUTS_CSV[emp.status] || emp.status || "",
+    ]);
+    const csv = "\ufeff" + [entetes, ...lignes]
+      .map((ligne) => ligne.map(celluleCsv).join(";"))
+      .join("\r\n");
+
+    const site = factories.find((f) => String(f.id) === String(siteId))?.name;
+    const morceaux = ["documents_rh_employes"];
+    if (site) morceaux.push(site);
+    if (cddType) morceaux.push(`${CDD_ANCIENNETE_TYPES.find((t) => t.value === cddType)?.months}mois_${refMonth}`);
+    morceaux.push(new Date().toISOString().slice(0, 10));
+    const nom = morceaux.join("_").replace(/[^\w-]+/g, "_");
+
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${nom}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    console.error("Erreur export CSV :", err.response?.data || err);
+    setError("Impossible d'exporter la liste en CSV.");
+  } finally {
+    setExportEnCours(false);
+  }
+};
 
   const filteredEmployees = useMemo(() => {
     const q = search.toLowerCase().trim();
@@ -197,6 +291,7 @@ const handleBulkPrint = async (documentType) => {
   { type: "cdd_18",           label: "Evaluation & Confirmation CDI - CDD 18 mois",   color: "info",      always: true },
   { type: "cdd_12",           label: "Evaluation - Contrat CDD 12 mois",   color: "secondary",      always: true },
   { type: "cdd_3",           label: "Fiche d' evaluation essai",   color: "secondary",      always: true },
+  { type: "confirmation_essai", label: "Confirmation d'essai",  color: "success",   always: true },
   { type: "cdd_6",            label: "Contrat de travail",       color: "warning",   always: true },
   { type: "convocation_cdd",  label: "Convocation abandon de poste (CDD)",  color: "error",     always: true },
   { type: "convocation_cdi",  label: "Convocation abandon de poste (CDI)",  color: "error",     always: true },
@@ -276,12 +371,37 @@ const anciennetEmployees = useMemo(() => {
           </Select>
         </FormControl>
 
+        <FormControl size="small" sx={{ minWidth: 200 }}>
+          <InputLabel>Site</InputLabel>
+          <Select
+            label="Site"
+            value={siteId}
+            onChange={(e) => { setSiteId(e.target.value); setPage(0); }}
+          >
+            <MenuItem value="">Tous les sites</MenuItem>
+            {factories.map((f) => (
+              <MenuItem key={f.id} value={String(f.id)}>{f.name}</MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+
         {cddType && (
           <Chip
             label={`${total} employé(s) — ${CDD_ANCIENNETE_TYPES.find(t => t.value === cddType)?.label}`}
             color="warning"
           />
         )}
+
+        <Button
+          variant="outlined"
+          color="success"
+          startIcon={<FileDownloadIcon />}
+          onClick={exporterCsv}
+          disabled={exportEnCours || loading || total === 0}
+          sx={{ ml: "auto" }}
+        >
+          {exportEnCours ? "Export…" : `Exporter CSV (${total})`}
+        </Button>
       </div>
 
 

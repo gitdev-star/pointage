@@ -647,6 +647,38 @@ def build_essai_non_concluant(emp, extra):
     )
 
 
+def build_confirmation_essai(emp, extra):
+    """
+    Confirmation à l'issue de l'essai : poste confirmé à la date
+    d'embauche + 3 mois, CDD poursuivi jusqu'à la date d'embauche + 6 mois.
+    """
+    if not emp.hire_date:
+        raise ValueError(
+            "Date d'embauche manquante : impossible de calculer "
+            "les dates de confirmation."
+        )
+
+    name = f"{emp.last_name} {emp.first_name}"
+    fonction = emp.job_title.name if emp.job_title else "\u2014"
+    date_confirmation = add_months(emp.hire_date, 3)
+    date_fin_cdd = add_months(emp.hire_date, 6)
+
+    return fill_template(
+        os.path.join(TEMPLATES_DIR, "CONFIRMATION ESSAI 2026.docx"),
+        {
+            "Antananarivo le 06 Juillet 2026": f"Antananarivo le {today_fr()}",
+            "M. [nom et prenom]": f"{civ_abbrev(emp)} {name}",
+            "[nom et prenom]": name,
+            "[matricule]": emp.employee_id or "\u2014",
+            "[poste]": fonction,
+            "[site]": emp.factory.name if emp.factory else "\u2014",
+            "[la date d\u2019embauche +3 mois]": date_confirmation,
+            "[date d\u2019embauche + 6 mois]": date_fin_cdd,
+            "Monsieur/Madame": civilite(emp),
+        },
+    )
+
+
 BUILDERS = {
     "attestation"     : (build_attestation,      "Attestation_emploi"),
     "certificat"      : (build_certificat,       "Certificat_travail"),
@@ -660,6 +692,7 @@ BUILDERS = {
     "suspension"       : (build_suspension,        "Suspension_Contrat"),
     "fin_cdd_terme"      : (build_fin_cdd,              "Fin_CDD_Terme"),        
     "essai_non_concluant": (build_essai_non_concluant,  "Essai_Non_Concluant"),
+    "confirmation_essai" : (build_confirmation_essai,   "Confirmation_Essai"),
     "badge"           : (None,                   "Badge_employe"), 
 }
 
@@ -766,6 +799,7 @@ def list_templates(request):
         {"id":"evaluation_cdd",  "title":"\u00c9valuation & Renouvellement CDD"},
         {"id":"fin_cdd_terme",       "title":"Fin de contrat CDD (non renouvellement)"},
         {"id":"essai_non_concluant", "title":"Essai non concluant"},
+        {"id":"confirmation_essai",  "title":"Confirmation d\u2019essai"},
         {"id":"badge",           "title":"Badge employé"},
     ]})
 

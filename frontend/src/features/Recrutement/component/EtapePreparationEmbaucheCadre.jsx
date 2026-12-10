@@ -104,10 +104,13 @@ export default function EtapePreparationEmbaucheCadre({
     return Object.values(groupes);
   }, [taches]);
 
+  // Mails facultatifs : au moins un service prévenu par candidat
   const toutesNotificationsEnvoyees =
-    taches.length > 0 &&
-    taches.every(
-      (tache) => tache.notification_email_envoyee
+    candidats.length > 0 &&
+    candidats.every((candidat) =>
+      candidat.taches.some(
+        (tache) => tache.notification_email_envoyee
+      )
     );
 
   const renvoyerNotification = async (tache) => {
@@ -139,7 +142,7 @@ export default function EtapePreparationEmbaucheCadre({
   const terminerEtape = async () => {
     if (!toutesNotificationsEnvoyees) {
       setErreur(
-        "Toutes les notifications doivent être envoyées avant de terminer l’étape."
+        "Envoyez la demande à au moins un service (IT, Comptabilité ou RH) pour chaque candidat avant de terminer l’étape."
       );
       return;
     }
@@ -194,8 +197,9 @@ export default function EtapePreparationEmbaucheCadre({
         </h2>
 
         <p className="mt-1 text-sm text-slate-500">
-          Vérifiez l’envoi des demandes aux services IT,
-          Comptabilité et Ressources humaines.
+          Envoyez la demande aux services concernés : IT,
+          Comptabilité et/ou Ressources humaines. Au moins un
+          service est nécessaire, les autres sont facultatifs.
         </p>
       </header>
 
@@ -292,9 +296,9 @@ export default function EtapePreparationEmbaucheCadre({
                             )}
                           </p>
                         ) : (
-                          <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-red-600">
+                          <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-slate-500">
                             <AlertCircle size={14} />
-                            Notification non envoyée
+                            Notification non envoyée (facultatif)
                           </p>
                         )}
                       </div>
