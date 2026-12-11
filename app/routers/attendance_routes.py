@@ -647,6 +647,9 @@ class GroupedAttendanceResponse(BaseModel):
     departure: Optional[datetime]
     punch_count: int
     device_ip: Optional[str]
+    # Dernier pointage brut de la journée, toujours renseigné
+    # (contrairement à « departure » qui est vidé si < 30 min après l'arrivée).
+    last_punch: Optional[datetime] = None
 
 
 @router.get("/grouped", response_model=List[GroupedAttendanceResponse])
@@ -662,6 +665,7 @@ async def get_grouped_attendance(
     time_to: Optional[time] = Query(None),
     target_date: Optional[date] = Query(None),
     period: Optional[str] = Query(None),
+    user_ids: Optional[str] = Query(None, description="Liste d'user_id séparés par des virgules"),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Returns one row per user per day with first punch (arrival) and last punch (departure)."""
@@ -671,6 +675,11 @@ async def get_grouped_attendance(
         time_from=time_from, time_to=time_to,
         target_date=target_date,
     )
+    if user_ids:
+        ids = [int(x) for x in user_ids.split(",") if x.strip().isdigit()]
+        if not ids:
+            raise HTTPException(status_code=400, detail="user_ids invalide")
+        filters.append(Attendance.user_id.in_(ids))
     filter_clause = and_(*filters) if filters else text("1=1")
 
     # Subquery-based count — works on both SQLite and PostgreSQL (no concat needed)
@@ -718,6 +727,7 @@ async def get_grouped_attendance(
             ),
             punch_count=row.punch_count,
             device_ip=row.device_ip,
+            last_punch=row.departure,
         )
         for row in rows
     ]

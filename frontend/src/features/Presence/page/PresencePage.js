@@ -75,6 +75,10 @@ const HRAttendanceDashboard = () => {
   const [classificationFilter, setClassificationFilter] = useState('');
   const [scheduleMap, setScheduleMap] = useState({}); // { employeePkId: "HH:MM:SS" }
   const [earlyDepartureFilter, setEarlyDepartureFilter] = useState(false);
+  // Sélection multiple d'employés (liste de user_id de pointeuse)
+  const [selectedEmployees, setSelectedEmployees] = useState([]);
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const [nonTrouves, setNonTrouves] = useState([]);
 
 
 const fetchScheduleMap = useCallback(async () => {
@@ -97,7 +101,7 @@ const fetchScheduleMap = useCallback(async () => {
   const debouncedUserId = useDebounce(filters.user_id, 400);
 
 const fetchEmployeeMap = useCallback(async () => {
-  const CACHE_KEY = 'empMap_v3';
+  const CACHE_KEY = 'empMap_v4'; // v4 : ajout fonction et site
   try {
     const cached = sessionStorage.getItem(CACHE_KEY);
     if (cached) {
@@ -122,6 +126,8 @@ const fetchEmployeeMap = useCallback(async () => {
         pkId: e.id,
         classification: e.classification_name || null,  // ✅ adapte au nom réel du champ
         section: e.section_name || null,
+        fonction: e.job_title_name || null,
+        site: e.factory_name || null,
       };
       if (e.device_user_id != null) {
         map[e.device_user_id] = entry;
@@ -177,6 +183,51 @@ const getEmployeeSection = (userId) => {
     const id = getEmployeeId(userId);
     if (id === null || id === undefined || id === '') return '—';
     return String(id).padStart(6, '0');
+  };
+
+  // ── Sélection multiple d'employés ──
+  const employeeOptions = useMemo(() => (
+    Object.entries(resolvedEmployees).map(([key, e]) => ({
+      userId: Number(key),
+      name: e.name || '',
+      matricule: e.empId != null ? String(e.empId).padStart(6, '0') : '',
+    }))
+  ), [resolvedEmployees]);
+
+  const suggestionsEmployes = useMemo(() => {
+    const q = employeeSearch.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return employeeOptions
+      .filter(o => !selectedEmployees.includes(o.userId))
+      .filter(o => o.name.toLowerCase().includes(q) || o.matricule.includes(q))
+      .slice(0, 15);
+  }, [employeeSearch, employeeOptions, selectedEmployees]);
+
+  const ajouterEmployes = (ids) => {
+    setSelectedEmployees(prev => Array.from(new Set([...prev, ...ids])));
+    setFilters(prev => ({ ...prev, skip: 0 }));
+  };
+
+  const retirerEmploye = (userId) => {
+    setSelectedEmployees(prev => prev.filter(id => id !== userId));
+    setFilters(prev => ({ ...prev, skip: 0 }));
+  };
+
+  // Coller une liste de matricules (séparés par virgule, point-virgule, espace ou retour à la ligne)
+  const collerMatricules = (texte) => {
+    const morceaux = texte.split(/[\s,;]+/).map(t => t.trim()).filter(Boolean);
+    if (morceaux.length < 2) return false;
+    const trouves = [];
+    const absents = [];
+    morceaux.forEach(m => {
+      const num = parseInt(m, 10);
+      const opt = isNaN(num) ? null : employeeOptions.find(o => o.matricule && parseInt(o.matricule, 10) === num);
+      if (opt) trouves.push(opt.userId); else absents.push(m);
+    });
+    ajouterEmployes(trouves);
+    setNonTrouves(absents);
+    setEmployeeSearch('');
+    return true;
   };
 
   const fetchClockers = useCallback(async () => {
@@ -306,6 +357,7 @@ const filteredAttendanceData = useMemo(() => {
         deviceIPs = clockers.filter(c => c.group_name === selectedGroup).map(c => c.ip_address);
       }
       if (deviceIPs.length > 0) params.append('device_ip', deviceIPs.join(','));
+      if (selectedEmployees.length > 0) params.append('user_ids', selectedEmployees.join(','));
       params.append('skip', filters.skip || 0);
       params.append('limit', filters.limit || 1000);
 
@@ -324,7 +376,7 @@ const filteredAttendanceData = useMemo(() => {
 } finally {
       setLoading(false);
     }
-  }, [filters, filterMode, sevenDaysAgoStr, todayStr, selectedGroup, clockers]);
+  }, [filters, filterMode, sevenDaysAgoStr, todayStr, selectedGroup, clockers, selectedEmployees]);
 
   const fetchStats = async () => {
     try {
@@ -433,6 +485,7 @@ const exportToExcel = async () => {
       deviceIPs = clockers.filter(c => c.group_name === selectedGroup).map(c => c.ip_address);
     }
     if (deviceIPs.length > 0) params.append('device_ip', deviceIPs.join(','));
+    if (selectedEmployees.length > 0) params.append('user_ids', selectedEmployees.join(','));
     params.append('skip', 0);
     params.append('limit', 50000); // couvre tout l'ensemble filtré, pas juste la page affichée
 
@@ -446,7 +499,12 @@ const exportToExcel = async () => {
       allData = allData.filter(r => isEarlyDeparture(r));
     }
 
-    if (allData.length === 0) { alert('Aucune donnée à exporter.'); return; }
+    // Personnes sélectionnées sans aucun pointage sur la période : une ligne « Aucun pointage »
+    const sansPointage = selectedEmployees.filter(
+      id => !allData.some(r => Number(r.user_id) === Number(id))
+    );
+
+    if (allData.length === 0 && sansPointage.length === 0) { alert('Aucune donnée à exporter.'); return; }
 
         // Jour de la semaine (lundi, mardi...) à partir d'une date "AAAA-MM-JJ".
     // La date est construite en heure locale pour ne pas glisser d'un jour.
@@ -457,17 +515,33 @@ const exportToExcel = async () => {
       return d.toLocaleDateString('fr-FR', { weekday: 'long' });
     };
 
-    const headers = ['User ID', 'Nom', 'Date', 'Jour', 'Arrivée', 'Départ', 'Heure sup.', 'Pointages'];
+    // Fonction et site de l'employé (sans « ; » qui casserait les colonnes du CSV)
+    const infoEmploye = (userId, champ) =>
+      String(resolvedEmployees[Number(userId)]?.[champ] || '—').replace(/;/g, ',');
+
+    const headers = ['User ID', 'Nom', 'Fonction', 'Site', 'Date', 'Jour', 'Arrivée', 'Départ', 'Dernier pointage', 'Heure sup.', 'Pointages'];
     const csvData = allData.map(r => [
       formatEmployeeId(r.user_id) ? `="${formatEmployeeId(r.user_id)}"` : '—',
       getEmployeeName(r.user_id) || `ID:${r.user_id}`,
+      infoEmploye(r.user_id, 'fonction'),
+      infoEmploye(r.user_id, 'site'),
       r.attendance_date || r.date,
       jourSemaine(r.attendance_date || r.date),
       r.arrival ? new Date(r.arrival).toLocaleTimeString('fr-FR') : '—',
       r.departure ? new Date(r.departure).toLocaleTimeString('fr-FR') : '—',
+      r.last_punch ? new Date(r.last_punch).toLocaleTimeString('fr-FR') : '—',
       fmtOvertimeMinutes(computeOvertimeMinutes(r)),
       r.punch_count || 1,
     ]);
+    sansPointage.forEach(id => {
+      csvData.push([
+        formatEmployeeId(id) ? `="${formatEmployeeId(id)}"` : '—',
+        getEmployeeName(id) || `ID:${id}`,
+        infoEmploye(id, 'fonction'),
+        infoEmploye(id, 'site'),
+        '—', '—', '—', '—', 'Aucun pointage', '—', 0,
+      ]);
+    });
     const csv = [headers, ...csvData].map(row => row.join(';')).join('\n');
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = window.URL.createObjectURL(blob);
@@ -605,6 +679,9 @@ const generateJetonsCantine = (design) => {
     });
     setFilterMode('range');
     setSelectedGroup('');
+    setSelectedEmployees([]);
+    setEmployeeSearch('');
+    setNonTrouves([]);
   };
 
   const handleQuickTimeFilter = (timeRange) => {
@@ -753,6 +830,66 @@ const generateJetonsCantine = (design) => {
                 {filters.user_id && (
                   <small style={{ color: '#1976d2', marginTop: 2, display: 'block' }}>
                     {getEmployeeName(filters.user_id) || (loadingEmployees ? 'Chargement…' : 'Employé inconnu')}
+                  </small>
+                )}
+              </div>
+
+              <div className="filter-group" style={{ gridColumn: '1 / -1', position: 'relative' }}>
+                <label className="filter-label">
+                  Sélection d'employés{selectedEmployees.length > 0 ? ` (${selectedEmployees.length})` : ''}
+                </label>
+                <input
+                  type="text"
+                  className="filter-input"
+                  placeholder="Nom ou matricule (2 caractères min.) — ou collez une liste de matricules"
+                  value={employeeSearch}
+                  onChange={(e) => setEmployeeSearch(e.target.value)}
+                  onPaste={(e) => {
+                    if (collerMatricules(e.clipboardData.getData('text'))) e.preventDefault();
+                  }}
+                />
+                {suggestionsEmployes.length > 0 && (
+                  <div style={{
+                    position: 'absolute', zIndex: 20, top: '100%', left: 0, right: 0,
+                    background: '#fff', border: '1px solid #ddd', borderRadius: 6,
+                    boxShadow: '0 4px 12px rgba(0,0,0,0.1)', maxHeight: 260, overflowY: 'auto',
+                  }}>
+                    {suggestionsEmployes.map(o => (
+                      <div
+                        key={o.userId}
+                        onClick={() => { ajouterEmployes([o.userId]); setEmployeeSearch(''); }}
+                        style={{ padding: '6px 10px', cursor: 'pointer', fontSize: 13, borderBottom: '1px solid #f1f1f1' }}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = '#f0f6ff'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = '#fff'; }}
+                      >
+                        <strong>{o.matricule || '—'}</strong> — {o.name}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {selectedEmployees.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    {selectedEmployees.map(id => (
+                      <span key={id} style={{
+                        display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px',
+                        background: '#e3f2fd', color: '#1565c0', borderRadius: 12, fontSize: 12,
+                      }}>
+                        {formatEmployeeId(id)} — {getEmployeeName(id) || `ID:${id}`}
+                        <X size={12} style={{ cursor: 'pointer' }} onClick={() => retirerEmploye(id)} />
+                      </span>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedEmployees([]); setNonTrouves([]); setFilters(prev => ({ ...prev, skip: 0 })); }}
+                      style={{ border: 'none', background: 'none', color: '#c62828', fontSize: 12, cursor: 'pointer' }}
+                    >
+                      Tout retirer
+                    </button>
+                  </div>
+                )}
+                {nonTrouves.length > 0 && (
+                  <small style={{ color: '#c62828', marginTop: 4, display: 'block' }}>
+                    Matricule(s) non trouvé(s) parmi les employés actifs : {nonTrouves.join(', ')}
                   </small>
                 )}
               </div>
