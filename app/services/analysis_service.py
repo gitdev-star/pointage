@@ -1,6 +1,7 @@
 # =====================================================
 # PATH: pointage/app/services/analysis_service.py
 # =====================================================
+import asyncio
 from datetime import date, time, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -11,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_
 
 from app.models.attendance import Attendance
+from app.services.hr_event_repo import (
+    TOLERANCE_RETARD,
+    limite_depart,
+    permissions_en_heure,
+    seuil_retard,
+)
 
 import logging
 logger = logging.getLogger(__name__)
@@ -166,7 +173,7 @@ def _overlap_seconds(a_start: datetime, a_end: datetime,
 # --------------------------------------------------
 # CORE ANALYSIS
 # --------------------------------------------------
-def _analyze_day(row, rules: ScheduleRules) -> DayRecord:
+def _analyze_day(row, rules: ScheduleRules, permissions=()) -> DayRecord:
     day:        date                = row.date
     first:      Optional[datetime]  = getattr(row, "first_punch", None)
     last:       Optional[datetime]  = getattr(row, "last_punch",  None)
@@ -204,7 +211,9 @@ def _analyze_day(row, rules: ScheduleRules) -> DayRecord:
     standard_start_dt = datetime.combine(day, rules.standard_start)   # e.g. 07:30
     standard_end_dt   = datetime.combine(day, rules.standard_end)     # e.g. 16:30
 
-    late_threshold_dt = datetime.combine(day, rules.standard_start) + timedelta(minutes=7)
+    # « permissions » : permissions en heure du jour. Elles changent le retard et
+    # le départ anticipé, pas les heures travaillées ni les heures sup.
+    late_threshold_dt = seuil_retard(day, rules.standard_start, permissions)
     is_late = bool(arrival and arrival >= late_threshold_dt)
 
     # ── Effective work start (for hours_worked calculation) ───────────────
@@ -301,9 +310,15 @@ def _analyze_day(row, rules: ScheduleRules) -> DayRecord:
     # Si l'employé est arrivé en retard, on décale la référence du même
     # décalage que standard_end_dt ci-dessus, pour rester cohérent avec
     # un début de journée retardé.
-    if arrival and arrival > standard_start_dt:
-        late_offset = arrival - standard_start_dt
-        early_leave_limit_dt = early_leave_limit_dt + late_offset
+    # Une arrivée autorisée par une permission ne décale rien.
+    debut_autorise_dt = late_threshold_dt - TOLERANCE_RETARD
+    if arrival and arrival > debut_autorise_dt:
+        early_leave_limit_dt += arrival - debut_autorise_dt
+
+    # Permission couvrant la fin de journée : départ autorisé dès son début
+    depart_autorise_dt = limite_depart(day, rules.standard_end, rules.early_leave_limit, permissions)
+    if depart_autorise_dt:
+        early_leave_limit_dt = depart_autorise_dt
 
     is_early_leave = bool(
         departure and not is_weekend
@@ -373,6 +388,7 @@ async def compute_user_analysis(
     date_from: date,
     date_to: date,
     schedule_rules: Optional[ScheduleRules] = None,  # NEW: pass in pre-resolved rules
+    permissions: Optional[dict] = None,  # {(user_id, date): [(début, fin)]}, lu si absent
 ) -> Optional[UserAnalysis]:
 
     result = await db.execute(
@@ -400,7 +416,9 @@ async def compute_user_analysis(
     # Use the rules resolved once for this employee, instead of
     # re-resolving (and re-triggering the failed Django import) per day.
     rules = schedule_rules or _default_rules()
-    days = [_analyze_day(row, rules) for row in rows]
+    if permissions is None:
+        permissions = await asyncio.to_thread(permissions_en_heure, date_from, date_to)
+    days = [_analyze_day(row, rules, permissions.get((user_id, row.date), ())) for row in rows]
 
     total_hours         = sum(d.hours_worked   for d in days if d.hours_worked)
     total_overtime      = sum(d.overtime_hours  for d in days)
@@ -442,12 +460,14 @@ async def compute_analysis_bulk(
     # reference date can be date_to, or split by month if the range
     # spans a schedule validity boundary
     schedules = get_schedules_bulk(user_ids, date_to)
+    permissions = await asyncio.to_thread(permissions_en_heure, date_from, date_to)
 
     results: dict[int, UserAnalysis] = {}
     for uid in user_ids:
         analysis = await compute_user_analysis(
             db, uid, date_from, date_to,
             schedule_rules=schedules.get(uid),  # falls back to defaults if not found
+            permissions=permissions,
         )
         if analysis:
             results[uid] = analysis

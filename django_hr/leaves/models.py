@@ -197,6 +197,9 @@ AUTO_APPROVE_LEAVE_CODES = {
     "FCD", "ENC", "ADP", "MP", "AJT", "FON",
 }
 
+# « Permission en heure » : PM à l'origine, PH dans la base de production
+CODES_PERMISSION_HEURE = ("PM", "PH")
+
 
 class LeaveType(models.Model):
     name = models.CharField(max_length=100, unique=True)

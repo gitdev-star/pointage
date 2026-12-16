@@ -24,6 +24,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.cache import cache
 
 from audit_log.utils import diff_dict, log_action, snapshot
+from leaves.situations import situations_du_jour
 from django.conf import settings
 from .models import (
     CantineList, CantineListItem, Classification, Poste, Factory, Department, Employee, Section, TransportList, WorkSchedule,
@@ -540,6 +541,7 @@ class EmployeeViewSet(viewsets.ModelViewSet):
                     active_fallback.add(int(s))
         active_fallback -= active
         inactive -= (active | active_fallback)
+        situations = situations_du_jour(timezone.localdate())
         people = [
             {
                 "employee_id": emp_id,
@@ -548,9 +550,11 @@ class EmployeeViewSet(viewsets.ModelViewSet):
                 "factory": fac,
                 "department": dep,
                 "section": sec,
+                # Événement RH couvrant la journée (congé, repos médical…), ou None
+                "situation": situations.get(pk),
             }
-            for emp_id, dev_id, last, first, fac, dep, sec in Employee.objects.filter(status="ACTIVE")
-            .values_list("employee_id", "device_user_id", "last_name", "first_name",
+            for pk, emp_id, dev_id, last, first, fac, dep, sec in Employee.objects.filter(status="ACTIVE")
+            .values_list("pk", "employee_id", "device_user_id", "last_name", "first_name",
                          "factory__name", "department__name", "section__name").iterator()
         ]
         return BadgeResponse({

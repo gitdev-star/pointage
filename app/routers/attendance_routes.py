@@ -5,10 +5,11 @@
 # Delegates to services for any computation
 # ============================================================
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 
+import asyncio
 import hashlib
 import json
 
@@ -22,6 +23,7 @@ from app.models.attendance import Attendance
 from app.auth.django_auth import get_current_user
 # from app.services.analysis_service import compute_user_analysis
 from app.services.analysis_service import _default_rules, compute_user_analysis, get_schedules_bulk
+from app.services.hr_event_repo import permissions_en_heure, seuil_retard
 
 MADAGASCAR_TZ = ZoneInfo("Indian/Antananarivo")
 
@@ -536,13 +538,13 @@ async def get_daily_kpi(
 
     schedules = get_schedules_bulk([row.user_id for row in rows], kpi_date)
     default_rules = _default_rules()
+    permissions = await asyncio.to_thread(permissions_en_heure, kpi_date, kpi_date)
 
     late = 0
     late_ids = []
     for row in rows:
         rules = schedules.get(row.user_id, default_rules)
-        standard_start = rules.standard_start.replace(tzinfo=None) if rules.standard_start.tzinfo else rules.standard_start
-        threshold = datetime.combine(kpi_date, standard_start) + timedelta(minutes=7)
+        threshold = seuil_retard(kpi_date, rules.standard_start, permissions.get((row.user_id, kpi_date), ()))
         first_punch = row.first_punch.astimezone(MADAGASCAR_TZ).replace(tzinfo=None) if row.first_punch and row.first_punch.tzinfo else row.first_punch
         if first_punch >= threshold:
             late += 1
@@ -589,12 +591,12 @@ async def get_late_today(
 
     schedules = get_schedules_bulk([row.user_id for row in all_rows], kpi_date)
     default_rules = _default_rules()
+    permissions = await asyncio.to_thread(permissions_en_heure, kpi_date, kpi_date)
 
     late_rows = []
     for row in all_rows:
         rules = schedules.get(row.user_id, default_rules)
-        standard_start = rules.standard_start.replace(tzinfo=None) if rules.standard_start.tzinfo else rules.standard_start
-        threshold = datetime.combine(kpi_date, standard_start) + timedelta(minutes=7)
+        threshold = seuil_retard(kpi_date, rules.standard_start, permissions.get((row.user_id, kpi_date), ()))
         first_punch = row.first_punch.astimezone(MADAGASCAR_TZ).replace(tzinfo=None) if row.first_punch and row.first_punch.tzinfo else row.first_punch
         if first_punch >= threshold:
             late_rows.append((row.user_id, first_punch, threshold))
@@ -636,6 +638,26 @@ async def get_present_today(
     rows = result.scalars().all()
 
     return [PresentUserResponse(user_id=uid) for uid in rows]
+
+
+@router.get("/present-days", response_model=Dict[date, List[int]])
+async def get_present_days(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """user_ids ayant pointé, jour par jour (suivi mensuel des événements)."""
+    if date_to < date_from or (date_to - date_from).days > 62:
+        raise HTTPException(status_code=400, detail="Période invalide (62 jours maximum)")
+    result = await db.execute(
+        select(Attendance.date, Attendance.user_id)
+        .where(and_(Attendance.date >= date_from, Attendance.date <= date_to))
+        .distinct()
+    )
+    jours: Dict[date, List[int]] = {}
+    for jour, uid in result.all():
+        jours.setdefault(jour, []).append(uid)
+    return jours
 
 # --------------------------------------------------
 # GROUPED ATTENDANCE — first/last punch per user per day

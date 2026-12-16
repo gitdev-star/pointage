@@ -422,8 +422,9 @@ def notify_bulk_resiliation(employees: list, triggered_by: str = "Système"):
 # Leave request notifications
 # ─────────────────────────────────────────────────────────────
 
-def notify_leave_created(leave, triggered_by: str = "Inconnu"):
-    """Fired when a new leave request is created — notifies HR directors."""
+def notify_leave_created(leave, triggered_by: str = "Inconnu", envoyer_mail: bool = True):
+    """Fired when a new leave request is created — notifies HR directors.
+    envoyer_mail=False : notification dans l'application seulement."""
     from accounts.models import HRProfile
     emp = leave.employee
     subject = f"[RH] Nouvelle demande de congé — {emp.full_name}"
@@ -455,8 +456,9 @@ def notify_leave_created(leave, triggered_by: str = "Inconnu"):
     # Notify all HR directors
     directors = HRProfile.objects.filter(is_director=True).values_list("email", flat=True)
     recipients = [e for e in directors if e] or [HELPDESK_EMAIL]
-    html = _base_html("Nouvelle demande de congé", body_html)
-    _send(subject, html, text, recipients)
+    if envoyer_mail:
+        html = _base_html("Nouvelle demande de congé", body_html)
+        _send(subject, html, text, recipients)
     _notify_inapp(subject, f"Employe: {emp.full_name} | {leave.leave_type.name} | {leave.start_date} -> {leave.end_date} ({leave.days_requested}j)", level="info", category="leave")
 
 

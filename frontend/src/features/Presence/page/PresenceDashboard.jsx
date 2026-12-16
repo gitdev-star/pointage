@@ -75,13 +75,16 @@ export default function PresenceDashboard() {
   const today = new Date().toISOString().split("T")[0];
   const { data: factoryData, loading: factoryLoading } = useLateByFactory(state.employeeMap, today);
 
-  const badgeMap = useBadgeMap();
+  const { badgeMap, recharger } = useBadgeMap();
   const classified = classifyPresence(state.kpi, badgeMap);
   const chartKpi = classified
     ? { ...state.kpi, presents: classified.presentActive, late: classified.lateActive }
     : state.kpi;
   const chartTotal = classified ? classified.totalActive : state.totalActive;
-  const chartAbsent = classified ? Math.max(0, classified.totalActive - classified.presentActive) : null;
+  const chartJustified = classified?.justifiedAbsent ?? 0;
+  const chartAbsent = classified
+    ? Math.max(0, classified.totalActive - classified.presentActive - chartJustified)
+    : null;
   const absentCount = state.totalActive != null && state.kpi?.presents != null
     ? Math.max(0, state.totalActive - state.kpi.presents)
     : 0;
@@ -89,8 +92,9 @@ export default function PresenceDashboard() {
   const handleExport = () => {
     exportToExcel({
       attendanceData: state.attendanceData,
-      kpi: state.kpi,
-      totalActive: state.totalActive,
+      kpi: chartKpi,
+      totalActive: chartTotal,
+      justifiedCount: chartJustified,
       stats: state.stats,
       getEmployeeName: actions.getEmployeeName,
       filters: state.filters,
@@ -110,7 +114,7 @@ console.log("CALCUL ABSENCE", {
     <div className="min-h-screen bg-gray-100 p-6">
       <DashboardHeader
         loading={state.loading}
-        onRefresh={actions.fetchAttendance}
+        onRefresh={() => { actions.fetchAttendance(); recharger(); }}
         onExport={handleExport}
       />
       <StatsGrid classified={classified} attendanceData={state.attendanceData}
@@ -126,6 +130,7 @@ console.log("CALCUL ABSENCE", {
         totalActive={chartTotal}
         attendanceData={state.attendanceData}
         absentCount={chartAbsent ?? absentCount}
+        justifiedCount={chartJustified}
       />
 
       <LateByFactoryChart data={factoryData} loading={factoryLoading} />

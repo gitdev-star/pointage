@@ -12,6 +12,7 @@ import {
   TableHead,
   TableRow,
 } from "@mui/material";
+import { CODES_PERMISSION_HEURE } from "../constant/EventConstant";
 
 const LAST_ACTION_LABELS = {
   CREATE: {
@@ -236,7 +237,7 @@ export default function EventTable({
           ) : (
             requests.map((request) => {
               const isHourly =
-                request.leave_type_code === "PM";
+                CODES_PERMISSION_HEURE.includes(request.leave_type_code);
 
               return (
                 <TableRow

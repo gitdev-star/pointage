@@ -31,8 +31,12 @@ export default function EventFilters({ filters, onChange, onAdd, onRefresh, leav
       if (filters.date_to)    params.date_to = filters.date_to;
 
       await eventService.exportRequests(params);
-    } catch {
-      alert("Erreur lors de l'export.");
+    } catch (error) {
+      alert(
+        error.response?.status === 503
+          ? "Les pointages sont indisponibles pour le moment : l'export n'a pas été créé. Réessayez dans quelques minutes."
+          : "Erreur lors de l'export."
+      );
     } finally {
       setExporting(false);
     }

@@ -3,6 +3,8 @@
 # =====================================================
 from decimal import Decimal
 import os
+
+import requests
 from rest_framework.permissions import AllowAny
 from rest_framework.exceptions import PermissionDenied
 from django.utils import timezone
@@ -34,7 +36,23 @@ from django.db.models.functions import Cast
 from audit_log.models import AuditLog
 from audit_log.utils import log_action, diff_dict, snapshot
 
-from .models import LeaveType, LeaveBalance, LeaveRequest, MaternityLeave, PROTECTED_LEAVE_CODES
+from .models import (
+    CODES_PERMISSION_HEURE,
+    PROTECTED_LEAVE_CODES,
+    LeaveBalance,
+    LeaveRequest,
+    LeaveType,
+    MaternityLeave,
+)
+from .suivi_mensuel import (
+    CODE_ABSENCE,
+    CODE_MATERNITE,
+    id_pointeuse,
+    jours_feries,
+    jours_maternite,
+    pointages_par_jour,
+    valeur_du_jour,
+)
 from .serializers import (
     LeaveTypeSerializer,
     LeaveBalanceSerializer,
@@ -99,7 +117,7 @@ def resolve_balance_impact(leave_type, duration_hours, days_requested):
     for history, but the day-equivalent (hours / 8) is deducted from the
     employee's CD (congé) balance instead.
     """
-    if leave_type.code == "PM":
+    if leave_type.code in CODES_PERMISSION_HEURE:
         cd_type = LeaveType.objects.filter(code="CD").first()
         hours = duration_hours or 0
         days_amount = round(float(hours) / HOURS_PER_DAY, 1)
@@ -196,6 +214,11 @@ EXCEL_WEEKEND_FILL = PatternFill(
 EXCEL_EVENT_FILL = PatternFill(
     fill_type="solid",
     fgColor="FCE4D6",
+)
+
+EXCEL_ABSENCE_FILL = PatternFill(
+    fill_type="solid",
+    fgColor="F8CBAD",
 )
 
 EXCEL_OK_FILL = PatternFill(
@@ -441,11 +464,10 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                 status=404,
             )
 
-        try:
-            leave_type = LeaveType.objects.get(code="PM")
-        except LeaveType.DoesNotExist:
+        leave_type = LeaveType.objects.filter(code__in=CODES_PERMISSION_HEURE).first()
+        if leave_type is None:
             return Response(
-                {"detail": "Le type d'événement 'PM' (permission en heure) n'existe pas."},
+                {"detail": "Le type d'événement 'PM' ou 'PH' (permission en heure) n'existe pas."},
                 status=500,
             )
 
@@ -549,7 +571,10 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             print(f"[AUDIT] auto_permission open log_action error: {e}")
 
         try:
-            notify_leave_created(leave, triggered_by="Système (clocker permission)")
+            # Pas d'e-mail : il partirait à chaque sortie pointée dans la journée
+            notify_leave_created(
+                leave, triggered_by="Système (clocker permission)", envoyer_mail=False,
+            )
         except Exception as e:
             print(f"[NOTIFY] leave_created (auto) error: {e}")
 
@@ -737,6 +762,47 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
 
                 current_date += timedelta(days=1)
 
+        # Congés de maternité déclarés dans leur propre table. Avec un filtre
+        # sur un autre type, ils comptent seulement comme « autre événement ».
+        type_filtre = (
+            LeaveType.objects.filter(pk=leave_type_id).values_list("code", flat=True).first()
+            if leave_type_id else None
+        )
+        autres_evenements = set()
+        for employee_id, jours in jours_maternite(first_day, last_day).items():
+            for jour in jours:
+                if type_filtre in (None, CODE_MATERNITE):
+                    codes = events_by_employee_and_day.setdefault((employee_id, jour), [])
+                    if CODE_MATERNITE not in codes:
+                        codes.append(CODE_MATERNITE)
+                else:
+                    autres_evenements.add((employee_id, jour))
+
+        # Export filtré sur un type : une personne qui a un autre événement ne
+        # doit pas apparaître en absence
+        if leave_type_id:
+            autres = LeaveRequest.objects.filter(
+                employee_id__in=employee_ids,
+                start_date__lte=last_day,
+                end_date__gte=first_day,
+            ).exclude(leave_type_id=leave_type_id)
+            for employee_id, debut, fin in autres.values_list("employee_id", "start_date", "end_date"):
+                jour = max(debut, first_day)
+                while jour <= min(fin, last_day):
+                    autres_evenements.add((employee_id, jour))
+                    jour += timedelta(days=1)
+
+        try:
+            pointages = pointages_par_jour(first_day, last_day)
+        except requests.RequestException as exc:
+            print(f"[EXPORT] pointages indisponibles : {exc}")
+            return Response(
+                {"detail": "Les pointages sont indisponibles : export impossible pour le moment."},
+                status=503,
+            )
+        feries = jours_feries(first_day, last_day)
+        aujourd_hui = timezone.localdate()
+
         # ---------------------------------------------
         # Codes à afficher dans le résumé
         # ---------------------------------------------
@@ -747,6 +813,8 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             .order_by("id")
             .values_list("code", flat=True)
         )
+        if CODE_ABSENCE not in leave_codes:
+            leave_codes.append(CODE_ABSENCE)
 
         # ---------------------------------------------
         # Création du classeur
@@ -957,6 +1025,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             }
 
             ok_count = 0
+            badge = id_pointeuse(employee)
 
             for day_number in range(
                 1,
@@ -982,21 +1051,32 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                     [],
                 )
 
-                if codes:
-                    displayed_value = " / ".join(codes)
-                    fill = EXCEL_EVENT_FILL
+                weekend = current_date.weekday() >= 5
+                displayed_value = valeur_du_jour(
+                    current_date,
+                    codes,
+                    a_pointe=badge in pointages.get(current_date.isoformat(), ()),
+                    absence_possible=(
+                        badge is not None
+                        and current_date < aujourd_hui
+                        and current_date not in feries
+                        and not (employee.hire_date and current_date < employee.hire_date)
+                        and (employee.id, current_date) not in autres_evenements
+                    ),
+                )
 
-                    for code in codes:
+                # Les totaux comptent ce qui est affiché dans les cases
+                if displayed_value == "OK":
+                    fill = EXCEL_OK_FILL
+                    ok_count += 1
+                elif not displayed_value:
+                    fill = EXCEL_WEEKEND_FILL if weekend else None
+                else:
+                    absence = not codes
+                    fill = EXCEL_ABSENCE_FILL if absence else EXCEL_EVENT_FILL
+                    for code in ([CODE_ABSENCE] if absence else codes):
                         if code in employee_code_counts:
                             employee_code_counts[code] += 1
-                else:
-                    displayed_value = "OK"
-                    fill = (
-                        EXCEL_WEEKEND_FILL
-                        if current_date.weekday() >= 5
-                        else EXCEL_OK_FILL
-                    )
-                    ok_count += 1
 
                 cell = monthly_sheet.cell(
                     row=row_index,
@@ -1007,7 +1087,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                 apply_cell_style(
                     cell,
                     fill=fill,
-                    bold=bool(codes),
+                    bold=bool(displayed_value),
                 )
 
             # Totaux par code

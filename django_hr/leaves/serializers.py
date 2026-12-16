@@ -247,7 +247,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from rest_framework import serializers
-from .models import LeaveType, LeaveBalance, LeaveRequest, MaternityLeave
+from .models import CODES_PERMISSION_HEURE, LeaveType, LeaveBalance, LeaveRequest, MaternityLeave
 from decimal import Decimal
 from datetime import datetime
 
@@ -353,7 +353,7 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
                 )
             })
 
-        if leave_type and leave_type.code == "PM":
+        if leave_type and leave_type.code in CODES_PERMISSION_HEURE:
             errors = {}
 
             if not start_time:
@@ -397,7 +397,7 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             getattr(self.instance, "leave_type", None)
         )
 
-        if not leave_type or leave_type.code != "PM":
+        if not leave_type or leave_type.code not in CODES_PERMISSION_HEURE:
             return None
 
         start_time = validated_data.get(

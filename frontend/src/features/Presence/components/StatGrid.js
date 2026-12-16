@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Clock, TrendingDown, TrendingUp, UserCheck, UserX, HelpCircle, X } from "lucide-react";
+import * as XLSX from "xlsx";
 import { formatDateTime } from "../utils/FormatDate";
 
 const rowId = (r) => Number(r.user_id ?? r.device_user_id ?? r.userId);
@@ -96,48 +97,78 @@ function BadgeListModal({ config, attendanceData, onClose }) {
   );
 }
 
+// Situation d'un employé sans pointage, d'après les événements RH du jour
+const SITUATIONS = {
+  A_VERIFIER:   { label: "À vérifier",   css: "bg-amber-50 text-amber-800" },
+  JUSTIFIE:     { label: "Justifié",     css: "bg-green-50 text-green-800" },
+  NON_JUSTIFIE: { label: "Non justifié", css: "bg-red-50 text-red-800" },
+  DEPART:       { label: "Départ",       css: "bg-gray-100 text-gray-700" },
+};
+const statutDe = (p) => p.situation?.statut ?? "A_VERIFIER";
+const dateFr = (iso) => (iso ? iso.split("-").reverse().join("/") : "");
+const periodeDe = (s) =>
+  !s ? "" : s.debut === s.fin ? `le ${dateFr(s.debut)}` : `du ${dateFr(s.debut)} au ${dateFr(s.fin)}`;
+
 function AbsentListModal({ people, onClose }) {
   const [q, setQ] = useState("");
+  const [statut, setStatut] = useState("");
   const [site, setSite] = useState("");
   const sites = useMemo(
     () => [...new Set(people.map((p) => p.factory).filter(Boolean))].sort(),
     [people]
   );
+  // Totaux par situation, pour le site choisi
+  const totaux = useMemo(() => {
+    const t = {};
+    people.forEach((p) => {
+      if (!site || p.factory === site) t[statutDe(p)] = (t[statutDe(p)] || 0) + 1;
+    });
+    return t;
+  }, [people, site]);
   const list = useMemo(() => {
     const t = q.trim().toLowerCase();
     return people.filter(
       (p) =>
         (!site || p.factory === site) &&
+        (!statut || statutDe(p) === statut) &&
         (!t || `${p.name} ${p.employee_id} ${p.effectiveBadge ?? ""} ${p.department ?? ""} ${p.section ?? ""}`.toLowerCase().includes(t))
     );
-  }, [people, q, site]);
+  }, [people, q, site, statut]);
 
-  const exportCsv = () => {
-    const esc = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
-    const lines = [["Matricule", "Nom", "ID pointeuse", "Site", "Departement", "Section"].map(esc).join(",")];
-    list.forEach((p) =>
-      lines.push([p.employee_id, p.name, p.effectiveBadge ?? "", p.factory, p.department, p.section].map(esc).join(","))
-    );
-    const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `sans_pointage_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportExcel = () => {
+    const colonnes = [
+      ["Matricule", 12], ["Nom", 42], ["ID pointeuse", 13], ["Site", 10], ["Département", 20],
+      ["Section", 26], ["Situation", 14], ["Motif", 34], ["Période", 28],
+    ];
+    const lignes = list.map((p) => [
+      String(p.employee_id ?? ""), // texte, pour garder les zéros du début
+      p.name, p.effectiveBadge ?? "", p.factory ?? "", p.department ?? "", p.section ?? "",
+      SITUATIONS[statutDe(p)].label, p.situation?.motif ?? "", periodeDe(p.situation),
+    ]);
+    const feuille = XLSX.utils.aoa_to_sheet([colonnes.map(([titre]) => titre), ...lignes]);
+    feuille["!cols"] = colonnes.map(([, largeur]) => ({ wch: largeur }));
+    feuille["!autofilter"] = {
+      ref: XLSX.utils.encode_range({ r: 0, c: 0 }, { r: lignes.length, c: colonnes.length - 1 }),
+    };
+    const classeur = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(classeur, feuille, "Sans pointage");
+    const d = new Date();
+    const jour = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    XLSX.writeFile(classeur, `sans_pointage_${jour}.xlsx`);
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
       <div
-        className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col"
+        className="bg-white rounded-2xl shadow-xl w-full max-w-5xl max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between p-5 border-b">
           <div>
             <h3 className="text-lg font-semibold text-gray-800">Actifs sans pointage ({people.length})</h3>
             <p className="text-sm text-gray-500 mt-1">
-              Employés ACTIVE sans aucun pointage aujourd'hui : congés, repos, autre équipe, ou pas encore pointé.
+              Employés ACTIVE sans aucun pointage aujourd'hui. « À vérifier » : aucun événement RH ne couvre la
+              journée (pas encore pointé, autre équipe, problème de pointeuse ou absence).
               Ceux sans ID pointeuse ne peuvent jamais apparaître comme présents.
             </p>
           </div>
@@ -161,6 +192,23 @@ function AbsentListModal({ people, onClose }) {
           </select>
         </div>
 
+        <div className="flex flex-wrap gap-2 px-4 py-3 border-b">
+          {Object.entries(SITUATIONS)
+            .filter(([cle]) => totaux[cle] || cle === "A_VERIFIER" || cle === "JUSTIFIE")
+            .map(([cle, s]) => (
+              <button
+                key={cle}
+                onClick={() => setStatut(statut === cle ? "" : cle)}
+                aria-pressed={statut === cle}
+                className={`text-xs font-semibold px-3 py-1.5 rounded-full ${s.css} ${
+                  statut === cle ? "ring-2 ring-gray-500" : ""
+                }`}
+              >
+                {s.label} : {totaux[cle] || 0}
+              </button>
+            ))}
+        </div>
+
         <div className="overflow-auto p-5">
           <table className="w-full text-sm">
             <thead>
@@ -170,7 +218,8 @@ function AbsentListModal({ people, onClose }) {
                 <th className="py-2 pr-3">ID pointeuse</th>
                 <th className="py-2 pr-3">Site</th>
                 <th className="py-2 pr-3">Département</th>
-                <th className="py-2">Section</th>
+                <th className="py-2 pr-3">Section</th>
+                <th className="py-2">Situation</th>
               </tr>
             </thead>
             <tbody>
@@ -181,7 +230,17 @@ function AbsentListModal({ people, onClose }) {
                   <td className="py-2 pr-3">{p.effectiveBadge ?? "Sans ID pointeuse"}</td>
                   <td className="py-2 pr-3">{p.factory || "—"}</td>
                   <td className="py-2 pr-3">{p.department || "—"}</td>
-                  <td className="py-2">{p.section || "—"}</td>
+                  <td className="py-2 pr-3">{p.section || "—"}</td>
+                  <td className="py-2">
+                    <span className={`inline-block text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${SITUATIONS[statutDe(p)].css}`}>
+                      {SITUATIONS[statutDe(p)].label}
+                    </span>
+                    {p.situation && (
+                      <div className="text-xs text-gray-500 mt-1">
+                        {p.situation.motif}, {periodeDe(p.situation)}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -192,8 +251,8 @@ function AbsentListModal({ people, onClose }) {
         <div className="flex items-center justify-between p-4 border-t">
           <span className="text-sm text-gray-500">{list.length} affichés</span>
           <div className="flex gap-2">
-            <button onClick={exportCsv} className="text-sm px-3 py-1.5 rounded-lg border hover:bg-gray-50">
-              Exporter CSV
+            <button onClick={exportExcel} className="text-sm px-3 py-1.5 rounded-lg border hover:bg-gray-50">
+              Exporter Excel
             </button>
             <button onClick={onClose} className="text-sm px-3 py-1.5 rounded-lg bg-gray-800 text-white hover:bg-gray-700">
               Fermer
@@ -214,7 +273,9 @@ export default function StatsGrid({
   const totalActive = classified?.totalActive ?? totalActiveProp;
   const presents = classified ? classified.presentActive : (kpi?.presents ?? 0);
   const late     = classified ? classified.lateActive : (kpi?.late ?? 0);
-  const absentCount = classified ? Math.max(0, totalActive - presents) : absentCountProp;
+  const justifies = classified?.justifiedAbsent ?? 0;
+  // Les absences justifiées par un événement RH ne comptent pas dans le taux d'absence
+  const absentCount = classified ? Math.max(0, totalActive - presents - justifies) : absentCountProp;
 
   const tauxPresence = totalActive > 0 ? Math.round((presents / totalActive) * 100) : null;
   const tauxAbsence  = totalActive > 0 ? Math.round((absentCount / totalActive) * 100) : null;
@@ -225,6 +286,7 @@ export default function StatsGrid({
       percent: tauxPresence, icon: UserCheck, color: "green" },
     { title: "Taux d'absence", value: absentCount, sub: `sur ${totalActive ?? "—"} actifs`,
       percent: tauxAbsence, icon: TrendingDown, color: "red",
+      note: justifies > 0 ? `+ ${justifies} absence${justifies > 1 ? "s" : ""} justifiée${justifies > 1 ? "s" : ""}` : null,
       onClick: classified?.absentPeople?.length ? () => setAbsentOpen(true) : null },
     { title: "Taux de retard", value: late, sub: `sur ${presents} présents`,
       percent: tauxRetard, icon: Clock, color: "yellow" },
@@ -314,6 +376,8 @@ export default function StatsGrid({
               {card.percent == null && card.sub && (
                 <p className="text-xs text-gray-400 mt-2">{card.sub}</p>
               )}
+
+              {card.note && <p className="text-xs text-gray-500 mt-2">{card.note}</p>}
 
               {clickable && (
                 <p className={`text-xs font-medium mt-2 ${c.text}`}>Voir la liste →</p>

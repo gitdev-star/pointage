@@ -11,14 +11,15 @@ const DONUT_COLORS = {
   presents: "#22c55e",
   retards:  "#f59e0b",
   absents:  "#ef4444",
+  justifies: "#5b7a8c",
 };
 
-function DonutChart({ kpi, totalActive, absentCount }) {
+function DonutChart({ kpi, totalActive, absentCount, justifiedCount = 0 }) {
     const retards  = kpi?.late ?? 0;
   const presents = Math.max(0, (kpi?.presents ?? 0) - retards);
   const absents  = absentCount ?? 0;
 
-  const total = presents + retards + absents; // ← total réel du donut
+  const total = presents + retards + absents + justifiedCount; // ← total réel du donut
 
   // const absents  = kpi?.presents != null && totalActive != null
   //   ? Math.max(0, totalActive - kpi.presents)
@@ -29,6 +30,7 @@ function DonutChart({ kpi, totalActive, absentCount }) {
     { name: "À l'heure",  value: presents, color: DONUT_COLORS.presents },
     { name: "En retard",  value: retards,  color: DONUT_COLORS.retards  },
     { name: "Absents",    value: absents,  color: DONUT_COLORS.absents  },
+    { name: "Absences justifiées", value: justifiedCount, color: DONUT_COLORS.justifies },
   ].filter(d => d.value > 0);
 
 
@@ -94,11 +96,12 @@ function DonutChart({ kpi, totalActive, absentCount }) {
       </ResponsiveContainer>
 
       {/* Mini stats sous le donut */}
-      <div className="grid grid-cols-3 gap-2 mt-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2">
         {[
           { label: "À l'heure", value: presents, color: "#6f8f7c", bg: "bg-[#eef3f0]" },
           { label: "En retard", value: retards,  color: "#b99b5d", bg: "bg-[#f7ecea]" },
           { label: "Absents",   value: absents,  color: "#a45c56",   bg: "bg-[#f8f2e6]"   },
+          { label: "Justifiés", value: justifiedCount, color: "#5b7a8c", bg: "bg-[#eaeef0]" },
         ].map(s => (
           <div key={s.label} className={`${s.bg} rounded-xl p-2 text-center`}>
             <div className={`text-lg font-bold ${s.color}`}>{s.value}</div>
@@ -200,10 +203,10 @@ function PresenceBarChart({ attendanceData }) {
 
 // ─── Composant principal ──────────────────────────────────────────────────────
 
-export default function PresenceCharts({ kpi, totalActive, attendanceData, absentCount  }) {
+export default function PresenceCharts({ kpi, totalActive, attendanceData, absentCount, justifiedCount }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
-      <DonutChart kpi={kpi} totalActive={totalActive} absentCount={absentCount} />
+      <DonutChart kpi={kpi} totalActive={totalActive} absentCount={absentCount} justifiedCount={justifiedCount} />
       <PresenceBarChart attendanceData={attendanceData} />
     </div>
   );

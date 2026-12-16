@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
 import EmployeeSearch from "./EmployeSearch";
+import { CODES_PERMISSION, CODES_PERMISSION_HEURE } from "../constant/EventConstant";
+
+const dateLocale = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 const EMPTY_FORM = {
   employee: "",
@@ -59,7 +65,13 @@ export default function EvenementModal({
     (type) => Number(type.id) === Number(form.leave_type)
   );
 
-  const isHourly = selectedType?.code === "PM";
+  const isHourly = CODES_PERMISSION_HEURE.includes(selectedType?.code);
+
+  // Simple rappel : une urgence doit pouvoir être saisie le jour même
+  const rappelVeille =
+    CODES_PERMISSION.includes(selectedType?.code) &&
+    form.start_date &&
+    form.start_date <= dateLocale();
 
   useEffect(() => {
     if (!open) {
@@ -383,6 +395,23 @@ export default function EvenementModal({
             </div>
           )}
         </div>
+
+        {rappelVeille && (
+          <div
+            style={{
+              fontSize: 12,
+              color: "#8a5a00",
+              background: "#fff8e1",
+              border: "1px solid #ffe082",
+              borderRadius: 8,
+              padding: "8px 10px",
+              marginBottom: 14,
+            }}
+          >
+            Rappel : une permission doit être demandée et saisie au plus tard
+            la veille. Vous pouvez quand même l’enregistrer.
+          </div>
+        )}
 
         {isHourly ? (
           <div

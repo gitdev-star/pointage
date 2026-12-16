@@ -2,7 +2,7 @@ import * as XLSX from "xlsx";
 
 export default function useExportPresence() {
 
-  const exportToExcel = ({ attendanceData, kpi, totalActive, stats, getEmployeeName, filters }) => {
+  const exportToExcel = ({ attendanceData, kpi, totalActive, justifiedCount = 0, stats, getEmployeeName, filters }) => {
     const wb = XLSX.utils.book_new();
 
     // ── Feuille 1 : Résumé KPI ──────────────────────────────────────────────
@@ -11,7 +11,7 @@ export default function useExportPresence() {
     });
 
     const absents = kpi?.presents != null && totalActive != null
-      ? Math.max(0, totalActive - kpi.presents)
+      ? Math.max(0, totalActive - kpi.presents - justifiedCount)
       : "—";
 
       
@@ -25,6 +25,7 @@ export default function useExportPresence() {
       ["Employés actifs",         totalActive ?? "—"],
       ["Présents",                kpi?.presents ?? "—"],
       ["Absents",                 absents],
+      ["Absences justifiées",     justifiedCount],
       ["En retard",               kpi?.late ?? "—"],
       ["Seuil de retard",         kpi?.late_threshold ?? "—"],
       [],

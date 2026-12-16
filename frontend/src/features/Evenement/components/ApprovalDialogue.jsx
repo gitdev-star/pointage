@@ -9,6 +9,7 @@ import {
   TextField,
   Box,
 } from "@mui/material";
+import { CODES_PERMISSION_HEURE } from "../constant/EventConstant";
 
 export default function ApprovalDialog({
   open,
@@ -64,7 +65,7 @@ export default function ApprovalDialog({
             variant="body2"
             color="text.secondary"
           >
-            {data.leave.leave_type_code === "PM"
+            {CODES_PERMISSION_HEURE.includes(data.leave.leave_type_code)
               ? `${data.leave.duration_hours} heure(s)`
               : `${data.leave.days_requested} jour(s)`}
           </Typography>

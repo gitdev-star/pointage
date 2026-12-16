@@ -9,10 +9,13 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from leaves.situations import permissions_en_heure
+
 from .models import Classification, Employee, WorkSchedule
 
 SERVICE_KEY = os.environ.get("SERVICE_INTERNAL_KEY", "")
 MAX_DATES = 62
+MAX_JOURS_PERMISSIONS = 400
 FIELDS = (
     "id", "name", "standard_start", "standard_end", "early_leave_limit",
     "standard_work_hours", "overtime_threshold_hours",
@@ -92,6 +95,21 @@ class ResolveSchedulesView(InternalBase):
                 day[str(key)] = {f: _ser(getattr(ws, f)) for f in FIELDS}
             out[d.isoformat()] = day
         return Response(out)
+
+
+class PermissionsEnHeureView(InternalBase):
+    """GET ?date_from=2026-12-01&date_to=2026-12-31
+    -> {"2026-12-15": {"79": [["07:30", "11:00"]]}}"""
+
+    def get(self, request):
+        try:
+            debut = date.fromisoformat(request.query_params.get("date_from", ""))
+            fin = date.fromisoformat(request.query_params.get("date_to", ""))
+        except ValueError:
+            return Response({"detail": "invalid dates"}, status=400)
+        if fin < debut or (fin - debut).days > MAX_JOURS_PERMISSIONS:
+            return Response({"detail": "invalid period"}, status=400)
+        return Response(permissions_en_heure(debut, fin))
 
 
 class EmployeeIdsByClassificationView(InternalBase):
