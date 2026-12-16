@@ -23,6 +23,12 @@ export const eventService = {
     return response.data;
   },
 
+  async updateRequest(id, data) {
+    const response = await hrClient.patch(`leaves/requests/${id}/`, data);
+
+    return response.data;
+  },
+
 async exportRequests(params = {}) {
   const response = await hrClient.get(
     "leaves/requests/export/",

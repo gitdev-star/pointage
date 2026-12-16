@@ -4,6 +4,7 @@ import {
   Box,
   Chip,
   CircularProgress,
+  IconButton,
   Paper,
   Table,
   TableBody,
@@ -11,7 +12,9 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  Tooltip,
 } from "@mui/material";
+import EditIcon from "@mui/icons-material/Edit";
 import { CODES_PERMISSION_HEURE } from "../constant/EventConstant";
 
 const LAST_ACTION_LABELS = {
@@ -158,6 +161,7 @@ function formatTime(value) {
 export default function EventTable({
   requests = [],
   loading = false,
+  onEditHeures,
 }) {
   if (loading) {
     return (
@@ -334,6 +338,19 @@ export default function EventTable({
                         ? getFormattedDuration(request)
                         : `${request.days_requested} j`}
                     </strong>
+
+                    {isHourly && onEditHeures && (
+                      <Tooltip title="Modifier les heures">
+                        <IconButton
+                          size="small"
+                          color="primary"
+                          aria-label={`Modifier les heures de ${request.employee_name}`}
+                          onClick={() => onEditHeures(request)}
+                        >
+                          <EditIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
                   </TableCell>
 
                   <TableCell

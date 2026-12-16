@@ -4,7 +4,6 @@ import AddIcon from "@mui/icons-material/Add";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import DownloadIcon from "@mui/icons-material/Download";
 import IconButton from "@mui/material/IconButton";
-import EventStatusFilter from "./EventStatusFilter";
 import hrClient from "../../../api/hrClient";
 import { eventService } from "../api/EvenementApi";
 
@@ -23,7 +22,6 @@ export default function EventFilters({ filters, onChange, onAdd, onRefresh, leav
     setExporting(true);
     try {
       const params = {};
-      if (filters.status)     params.status = filters.status;
       if (filters.search)     params.search = filters.search;
       if (filters.leave_type) params.leave_type = filters.leave_type;
       if (filters.factory)    params["employee__factory"] = filters.factory;
@@ -45,11 +43,6 @@ export default function EventFilters({ filters, onChange, onAdd, onRefresh, leav
   return (
     <Box sx={{ mb: 3, display: "flex", gap: 2, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
       <Box sx={{ display: "flex", gap: 2, alignItems: "center", flexWrap: "wrap" }}>
-        <EventStatusFilter
-          value={filters.status}
-          onChange={(val) => onChange("status", val)}
-        />
-
         <FormControl size="small" sx={{ minWidth: 180 }}>
           <InputLabel>Type d'événement</InputLabel>
           <Select

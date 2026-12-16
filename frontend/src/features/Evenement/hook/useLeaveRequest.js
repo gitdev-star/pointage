@@ -13,7 +13,6 @@ export default function useLeaveRequests(filters) {
         page_size: 100,
       };
 
-      if (filters?.status)     params.status = filters.status;
       if (filters?.search)     params.search = filters.search;
       if (filters?.leave_type) params.leave_type = filters.leave_type;
       if (filters?.factory)    params["employee__factory"] = filters.factory;
@@ -39,13 +38,8 @@ export default function useLeaveRequests(filters) {
     await fetchRequests();
   };
 
-  const approveRequest = async (id) => {
-    await eventService.approveReject(id, { action: "approve" });
-    await fetchRequests();
-  };
-
-  const rejectRequest = async (id, rejection_reason) => {
-    await eventService.approveReject(id, { action: "reject", rejection_reason });
+  const updateRequest = async (id, payload) => {
+    await eventService.updateRequest(id, payload);
     await fetchRequests();
   };
 
@@ -54,7 +48,6 @@ export default function useLeaveRequests(filters) {
     loading,
     fetchRequests,
     createRequest,
-    approveRequest,
-    rejectRequest,
+    updateRequest,
   };
 }

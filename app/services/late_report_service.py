@@ -38,7 +38,7 @@ from app.services.analysis_service import (
 )
 
 from app.services import hr_client
-from app.services.hr_event_repo import TOLERANCE_RETARD, permissions_en_heure, seuil_retard
+from app.services.hr_event_repo import permissions_en_heure
 
 logger = logging.getLogger(__name__)
 
@@ -82,14 +82,10 @@ def _hhmm(dt: Optional[datetime]) -> Optional[str]:
     return dt.strftime("%H:%M") if dt else None
 
 
-def _minutes_late(arrival: datetime, rules: ScheduleRules, permissions=()) -> int:
-    """Return how many minutes after rules.work_start the arrival was
-    (or after the end of a permission covering the start of the day)."""
+def _minutes_late(arrival: datetime, rules: ScheduleRules) -> int:
+    """Return how many minutes after rules.work_start the arrival was."""
     arrival_naive = arrival.astimezone(MADAGASCAR_TZ).replace(tzinfo=None) if arrival.tzinfo else arrival
     work_start_dt = datetime.combine(arrival_naive.date(), rules.work_start)
-    if permissions:
-        autorise = seuil_retard(arrival_naive.date(), rules.standard_start, permissions) - TOLERANCE_RETARD
-        work_start_dt = max(work_start_dt, autorise)
     delta = (arrival_naive - work_start_dt).total_seconds()
     return max(0, int(delta // 60))
 
@@ -266,8 +262,7 @@ async def compute_late_report(
         rules: ScheduleRules = schedule_cache[uid]
 
         for row in day_rows:
-            perms_jour = permissions.get((uid, row.date), ())
-            day_rec = _analyze_day(row, rules, perms_jour)
+            day_rec = _analyze_day(row, rules, permissions.get((uid, row.date), ()))
 
             if day_rec.is_weekend:
                 continue
@@ -279,7 +274,7 @@ async def compute_late_report(
                     date         = day_rec.date,
                     day_name     = day_rec.day_name,
                     arrival      = _hhmm(day_rec.arrival),
-                    minutes_late = _minutes_late(day_rec.arrival, rules, perms_jour),
+                    minutes_late = _minutes_late(day_rec.arrival, rules),
                     departure    = _hhmm(day_rec.departure),
                     hours_done   = heures_effectuees(day_rec.arrival, day_rec.departure, rules),
                 ))

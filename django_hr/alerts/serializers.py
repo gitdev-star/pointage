@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from .models import CDDAlert, CDDNotificationAssignment, InAppNotification
-from .models import LateAlertAssignment, MonthlyLateReportAssignment
+from .models import JustifiedAbsenceAssignment, LateAlertAssignment, MonthlyLateReportAssignment
 
 
 
@@ -38,6 +38,15 @@ class LateAlertAssignmentSerializer(serializers.ModelSerializer):
     class Meta:
         model  = LateAlertAssignment
         fields = "__all__"
+
+
+class JustifiedAbsenceAssignmentSerializer(serializers.ModelSerializer):
+    factory_name = serializers.CharField(source="factory.name", read_only=True)
+
+    class Meta:
+        model  = JustifiedAbsenceAssignment
+        fields = "__all__"
+
 
 class MonthlyLateReportAssignmentSerializer(serializers.ModelSerializer):
     class Meta:

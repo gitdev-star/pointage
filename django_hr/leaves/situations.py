@@ -14,7 +14,6 @@ from collections import defaultdict
 from .models import CODES_PERMISSION_HEURE, LeaveRequest, MaternityLeave
 
 JUSTIFIE     = "JUSTIFIE"
-A_VERIFIER   = "A_VERIFIER"
 NON_JUSTIFIE = "NON_JUSTIFIE"
 DEPART       = "DEPART"
 
@@ -23,8 +22,10 @@ DEPART       = "DEPART"
 CODES_NON_JUSTIFIES = {"ABS", "ABN", "ADP"}
 CODES_DEPART = {"DEM", "LIC", "ENC", "FIN CDD", "FCD", "RETRAIT", "DCD"}
 
-# Si plusieurs événements couvrent la même journée, le premier l'emporte
-PRIORITE = {JUSTIFIE: 0, DEPART: 1, NON_JUSTIFIE: 2, A_VERIFIER: 3}
+# Si plusieurs événements couvrent la même journée, le premier l'emporte ; une
+# permission en heure passe après tout événement à la journée.
+PRIORITE = {JUSTIFIE: 0, DEPART: 1, NON_JUSTIFIE: 2}
+PRIORITE_HEURE = 3
 
 
 def classer(code):
@@ -33,9 +34,6 @@ def classer(code):
         return NON_JUSTIFIE
     if code in CODES_DEPART:
         return DEPART
-    if code in CODES_PERMISSION_HEURE:
-        # Quelques heures autorisées ne justifient pas une journée sans pointage
-        return A_VERIFIER
     return JUSTIFIE
 
 
@@ -48,10 +46,13 @@ def situations_du_jour(jour):
     qui couvrent « jour ». Un employé sans événement est absent du résultat."""
     resultat = {}
 
-    def retenir(employe_id, statut, motif, debut, fin):
-        actuel = resultat.get(employe_id)
-        if actuel and PRIORITE[actuel["statut"]] <= PRIORITE[statut]:
+    rangs = {}
+
+    def retenir(employe_id, statut, motif, debut, fin, en_heure=False):
+        rang = PRIORITE_HEURE if en_heure else PRIORITE[statut]
+        if rangs.get(employe_id, PRIORITE_HEURE + 1) <= rang:
             return
+        rangs[employe_id] = rang
         resultat[employe_id] = {
             "statut": statut,
             "motif": motif,
@@ -61,16 +62,14 @@ def situations_du_jour(jour):
 
     evenements = LeaveRequest.objects.filter(
         start_date__lte=jour, end_date__gte=jour,
-    ).values_list(
+    ).order_by("start_time", "pk").values_list(
         "employee_id", "leave_type__code", "leave_type__name",
         "start_date", "end_date", "start_time", "end_time",
     )
     for emp, code, nom, debut, fin, h_debut, h_fin in evenements:
-        statut = classer(code)
-        motif = nom
-        if statut == A_VERIFIER and h_debut:
-            motif = f"{nom} ({_hhmm(h_debut)} – {_hhmm(h_fin)})"
-        retenir(emp, statut, motif, debut, fin)
+        en_heure = code in CODES_PERMISSION_HEURE
+        motif = f"{nom} ({_hhmm(h_debut)} – {_hhmm(h_fin)})" if en_heure and h_debut else nom
+        retenir(emp, classer(code), motif, debut, fin, en_heure)
 
     # Les congés de maternité ont aussi leur propre table
     maternites = MaternityLeave.objects.filter(

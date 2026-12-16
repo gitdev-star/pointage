@@ -135,6 +135,30 @@ class LateAlertAssignment(models.Model):
         return f"{self.email} ({self.recipient_type}) ← {self.factory.name}"
 
 
+class JustifiedAbsenceAssignment(models.Model):
+    """Destinataires du mail « absences justifiées » de 11h15, par usine."""
+
+    RecipientType = LateAlertAssignment.RecipientType
+
+    factory        = models.ForeignKey("employees.Factory", on_delete=models.CASCADE,
+                                        related_name="justified_absence_assignments")
+    email          = models.EmailField()
+    username       = models.CharField(max_length=150, blank=True, default="")
+    recipient_type = models.CharField(max_length=3, choices=RecipientType.choices,
+                                       default=RecipientType.TO)
+    is_active      = models.BooleanField(default=True)
+    created_at     = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["factory", "email"]
+        unique_together = ("factory", "email")
+        verbose_name = "Destinataire absences justifiées"
+        verbose_name_plural = "Destinataires absences justifiées"
+
+    def __str__(self):
+        return f"{self.email} ({self.recipient_type}) ← {self.factory.name}"
+
+
 class DeviceAlertState(models.Model):
     """Last known reachability of each clocker, so we notify only when something changes."""
     ip_address       = models.CharField(max_length=64, unique=True)

@@ -24,8 +24,12 @@ from .email_utils import (
     notify_bulk_sent,
 )
 
-from .models import LateAlertAssignment, MonthlyLateReportAssignment
-from .serializers import LateAlertAssignmentSerializer, MonthlyLateReportAssignmentSerializer
+from .models import JustifiedAbsenceAssignment, LateAlertAssignment, MonthlyLateReportAssignment
+from .serializers import (
+    JustifiedAbsenceAssignmentSerializer,
+    LateAlertAssignmentSerializer,
+    MonthlyLateReportAssignmentSerializer,
+)
 
 
 class CDDAlertViewSet(viewsets.ModelViewSet):
@@ -375,6 +379,15 @@ class LateAlertAssignmentViewSet(viewsets.ModelViewSet):
     permission_classes = [require_perm("alerts_read")]
     filter_backends  = [DjangoFilterBackend]
     filterset_fields = ["factory", "is_active"]
+
+
+class JustifiedAbsenceAssignmentViewSet(viewsets.ModelViewSet):
+    queryset = JustifiedAbsenceAssignment.objects.select_related("factory").all()
+    serializer_class = JustifiedAbsenceAssignmentSerializer
+    permission_classes = [require_perm("alerts_read")]
+    filter_backends  = [DjangoFilterBackend]
+    filterset_fields = ["factory", "is_active"]
+
 
 class MonthlyLateReportAssignmentViewSet(viewsets.ModelViewSet):
     queryset = MonthlyLateReportAssignment.objects.all()

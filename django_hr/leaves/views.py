@@ -100,7 +100,6 @@ def get_hr_name(request):
 
 
 from alerts.email_utils import (
-    notify_leave_created,
     notify_maternity_created,
     notify_maternity_ending_soon,
     notify_maternity_returned,
@@ -570,14 +569,6 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
         except Exception as e:
             print(f"[AUDIT] auto_permission open log_action error: {e}")
 
-        try:
-            # Pas d'e-mail : il partirait à chaque sortie pointée dans la journée
-            notify_leave_created(
-                leave, triggered_by="Système (clocker permission)", envoyer_mail=False,
-            )
-        except Exception as e:
-            print(f"[NOTIFY] leave_created (auto) error: {e}")
-
         leave = self.get_queryset().get(pk=leave.pk)
         return Response(LeaveRequestSerializer(leave).data, status=201)
     
@@ -597,13 +588,9 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
 
 
     def perform_create(self, serializer):
+        # Un événement est validé dès sa saisie : ni approbation, ni e-mail
         leave = serializer.save()
         log_action(self.request, leave, "CREATE")
-        try:
-            name = get_hr_name(self.request)
-            notify_leave_created(leave, triggered_by=name)
-        except Exception as e:
-            print(f"[NOTIFY] leave_created error: {e}")
 
 
     def perform_update(self, serializer):

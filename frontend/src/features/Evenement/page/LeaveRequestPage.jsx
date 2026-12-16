@@ -1,22 +1,19 @@
 import React, { useState } from "react";
 import EventTable from "../components/EventTable";
 import EventFilter from "../components/EventFilter";
-import ApprovalDialog from "../components/ApprovalDialogue";
 import useLeaveRequests from "../hook/useLeaveRequest";
 import useLeaveTypes from "../hook/useLeaveType";
-import { useHRAuth } from "../../../contexts/HRAuthContext";
 import EvenementModal from "../components/EvenementModal"
+import HeuresPermissionDialog from "../components/HeuresPermissionDialog";
 
 export default function LeaveRequestPage() {
-  const { can } = useHRAuth();
-
   const [filters, setFilters] = useState({
-    status: "", search: "", leave_type: "", factory: "", date_from: "", date_to: "",
+    search: "", leave_type: "", factory: "", date_from: "", date_to: "",
   });
-  const [approvalDialog, setApprovalDialog] = useState(null);
   const [createDialog, setCreateDialog] = useState(false);
+  const [permissionAModifier, setPermissionAModifier] = useState(null);
 
-  const { requests, loading, approveRequest, rejectRequest, createRequest, fetchRequests } =
+  const { requests, loading, createRequest, updateRequest, fetchRequests } =
     useLeaveRequests(filters);
 
   const { leaveTypes } = useLeaveTypes();
@@ -37,22 +34,15 @@ export default function LeaveRequestPage() {
       <EventTable
         requests={requests}
         loading={loading}
-        canApprove={can("leaves_approve")}
-        onApprove={(leave) => setApprovalDialog({ leave, action: "approve" })}
-        onReject={(leave) => setApprovalDialog({ leave, action: "reject" })}
+        onEditHeures={setPermissionAModifier}
       />
 
-      <ApprovalDialog
-        open={!!approvalDialog}
-        data={approvalDialog}
-        onClose={() => setApprovalDialog(null)}
-        onConfirm={async (reason) => {
-          if (approvalDialog.action === "approve") {
-            await approveRequest(approvalDialog.leave.id);
-          } else {
-            await rejectRequest(approvalDialog.leave.id, reason);
-          }
-          setApprovalDialog(null);
+      <HeuresPermissionDialog
+        permission={permissionAModifier}
+        onClose={() => setPermissionAModifier(null)}
+        onSave={async (id, heures) => {
+          await updateRequest(id, heures);
+          setPermissionAModifier(null);
         }}
       />
 

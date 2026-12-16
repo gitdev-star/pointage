@@ -35,15 +35,16 @@ def permissions_en_heure(date_from: date, date_to: date) -> Dict[Tuple[int, date
 
 
 def seuil_retard(jour: date, debut_horaire: time, permissions: List[Permission] = ()) -> datetime:
-    """Heure à partir de laquelle l'arrivée est un retard.
+    """Heure à partir de laquelle l'arrivée est un retard : début d'horaire + 7 min.
 
-    Début d'horaire + 7 min ; si une permission couvre le début de la journée
-    (ex. 07:30 – 11:00), la fin de la permission remplace le début d'horaire.
+    Règle des RH (16/12/2026) : si une permission couvre le début de la journée
+    (ex. 07:30 – 11:00), l'arrivée n'est jamais un retard, quelle que soit
+    l'heure. Le seuil renvoyé est alors le lendemain à minuit.
     """
     debut = datetime.combine(jour, debut_horaire.replace(tzinfo=None))
-    for p_debut, p_fin in sorted(permissions or ()):
-        if datetime.combine(jour, p_debut) <= debut + TOLERANCE_RETARD:
-            debut = max(debut, datetime.combine(jour, p_fin))
+    for p_debut, p_fin in permissions or ():
+        if datetime.combine(jour, p_debut) <= debut + TOLERANCE_RETARD and datetime.combine(jour, p_fin) > debut:
+            return datetime.combine(jour + timedelta(days=1), time.min)
     return debut + TOLERANCE_RETARD
 
 

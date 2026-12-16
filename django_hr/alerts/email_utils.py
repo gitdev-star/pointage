@@ -6,6 +6,7 @@ import io
 from django.core.mail import EmailMultiAlternatives
 from django.conf import settings
 from django.utils import timezone
+from django.utils.html import escape
 
 
 
@@ -419,118 +420,6 @@ def notify_bulk_resiliation(employees: list, triggered_by: str = "Système"):
 
 
 # ─────────────────────────────────────────────────────────────
-# Leave request notifications
-# ─────────────────────────────────────────────────────────────
-
-def notify_leave_created(leave, triggered_by: str = "Inconnu", envoyer_mail: bool = True):
-    """Fired when a new leave request is created — notifies HR directors.
-    envoyer_mail=False : notification dans l'application seulement."""
-    from accounts.models import HRProfile
-    emp = leave.employee
-    subject = f"[RH] Nouvelle demande de congé — {emp.full_name}"
-    text = "\n".join([
-        "Action : Nouvelle demande de congé",
-        f"Employé : {emp.full_name} ({emp.employee_id})",
-        f"Type : {leave.leave_type.name}",
-        f"Du : {leave.start_date} au {leave.end_date}",
-        f"Jours : {leave.days_requested}",
-        f"Motif : {leave.reason or '—'}",
-        f"Créé par : {triggered_by}",
-    ])
-    body_html = "".join([
-        "<p>Une nouvelle demande de congé a été soumise et attend votre approbation.</p>",
-        "<table style='border-collapse:collapse;width:100%;'>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;width:200px;'>Employé</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{emp.full_name} ({emp.employee_id})</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Type de congé</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.leave_type.name}</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Période</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.start_date} → {leave.end_date} ({leave.days_requested} jours)</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Motif</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.reason or '—'}</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Soumis par</td>",
-        f"<td style='padding:8px;'>{triggered_by}</td></tr>",
-        "</table>",
-        "<p style='margin-top:16px;'>Connectez-vous au système RH pour approuver ou rejeter cette demande.</p>",
-    ])
-    # Notify all HR directors
-    directors = HRProfile.objects.filter(is_director=True).values_list("email", flat=True)
-    recipients = [e for e in directors if e] or [HELPDESK_EMAIL]
-    if envoyer_mail:
-        html = _base_html("Nouvelle demande de congé", body_html)
-        _send(subject, html, text, recipients)
-    _notify_inapp(subject, f"Employe: {emp.full_name} | {leave.leave_type.name} | {leave.start_date} -> {leave.end_date} ({leave.days_requested}j)", level="info", category="leave")
-
-
-def notify_leave_approved(leave, approved_by: str = "Inconnu"):
-    """Fired when a leave request is approved."""
-    emp = leave.employee
-    subject = f"[RH] Congé approuvé — {emp.full_name}"
-    text = "\n".join([
-        "Action : Demande de congé approuvée",
-        f"Employé : {emp.full_name} ({emp.employee_id})",
-        f"Type : {leave.leave_type.name}",
-        f"Du : {leave.start_date} au {leave.end_date}",
-        f"Jours : {leave.days_requested}",
-        f"Approuvé par : {approved_by}",
-    ])
-    body_html = "".join([
-        "<p>La demande de congé a été <strong style='color:#2e7d32;'>approuvée</strong>.</p>",
-        "<table style='border-collapse:collapse;width:100%;'>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;width:200px;'>Employé</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{emp.full_name} ({emp.employee_id})</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Type de congé</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.leave_type.name}</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Période</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.start_date} → {leave.end_date} ({leave.days_requested} jours)</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Approuvé par</td>",
-        f"<td style='padding:8px;'>{approved_by}</td></tr>",
-        "</table>",
-    ])
-    html = _base_html("Congé approuvé", body_html)
-    from accounts.models import HRProfile
-    directors = HRProfile.objects.filter(is_director=True).values_list("email", flat=True)
-    recipients = [e for e in directors if e] or [HELPDESK_EMAIL]
-    _send(subject, html, text, recipients)
-    _notify_inapp(subject, f"Employe: {emp.full_name} | {leave.leave_type.name} | {leave.start_date} -> {leave.end_date}", level="success", category="leave")
-
-
-def notify_leave_rejected(leave, rejected_by: str = "Inconnu", reason: str = ""):
-    """Fired when a leave request is rejected."""
-    emp = leave.employee
-    subject = f"[RH] Congé rejeté — {emp.full_name}"
-    text = "\n".join([
-        "Action : Demande de congé rejetée",
-        f"Employé : {emp.full_name} ({emp.employee_id})",
-        f"Type : {leave.leave_type.name}",
-        f"Du : {leave.start_date} au {leave.end_date}",
-        f"Motif refus : {reason or '—'}",
-        f"Rejeté par : {rejected_by}",
-    ])
-    body_html = "".join([
-        "<p>La demande de congé a été <strong style='color:#c62828;'>rejetée</strong>.</p>",
-        "<table style='border-collapse:collapse;width:100%;'>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;width:200px;'>Employé</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{emp.full_name} ({emp.employee_id})</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Type de congé</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.leave_type.name}</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Période</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;'>{leave.start_date} → {leave.end_date} ({leave.days_requested} jours)</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Motif du refus</td>",
-        f"<td style='padding:8px;border-bottom:1px solid #eee;color:#c62828;'>{reason or '—'}</td></tr>",
-        "<tr><td style='padding:8px;background:#f9f9f9;font-weight:bold;'>Rejeté par</td>",
-        f"<td style='padding:8px;'>{rejected_by}</td></tr>",
-        "</table>",
-    ])
-    html = _base_html("Congé rejeté", body_html)
-    from accounts.models import HRProfile
-    directors = HRProfile.objects.filter(is_director=True).values_list("email", flat=True)
-    recipients = [e for e in directors if e] or [HELPDESK_EMAIL]
-    _send(subject, html, text, recipients)
-    _notify_inapp(subject, f"Employe: {emp.full_name} | {leave.leave_type.name} | Motif: {reason or chr(45)}", level="warning", category="leave")
-
-
-# ─────────────────────────────────────────────────────────────
 # Maternity leave notifications
 # ─────────────────────────────────────────────────────────────
 
@@ -829,6 +718,32 @@ def notify_monthly_hc_late_report(month: int, year: int, min_late: int, rows: li
     )
     _notify_inapp(subject, f"HC | {month_label} | {count} employe(s)", level="warning", category="attendance")
     return ok
+
+
+def notify_justified_absences(factory, jour, absents: list, recipients: list, cc: list = None):
+    """absents : [{full_name, employee_id, department, job_title, motif, periode}]"""
+    count = len(absents)
+    titre = f"Absences justifiées du {jour:%d/%m/%Y} — {factory.name}"
+    champs = ("full_name", "employee_id", "department", "job_title", "motif", "periode")
+    cellule = "<td style='padding:6px;border-bottom:1px solid #eee;'>"
+    entete = "<th style='padding:8px;text-align:left;'>"
+    rows = "".join(
+        "<tr>" + "".join(f"{cellule}{escape(str(a[c]))}</td>" for c in champs) + "</tr>"
+        for a in absents
+    )
+    body_html = "".join([
+        f"<p><strong>{count}</strong> personne(s) absente(s) avec justification ",
+        f"pour <strong>{escape(factory.name)}</strong>.</p>",
+        "<table style='border-collapse:collapse;width:100%;'>",
+        "<tr style='background:#1565c0;color:#fff;'>",
+        "".join(f"{entete}{t}</th>" for t in ("Nom", "Matricule", "Département", "Poste", "Motif", "Période")),
+        "</tr>", rows, "</table>",
+    ])
+    text = "\n".join([titre, f"Nombre : {count}"] + [
+        f"- {a['full_name']} ({a['employee_id']}) [{a['department']}] : {a['motif']}, {a['periode']}"
+        for a in absents
+    ])
+    return _send(f"[RH] {titre} ({count})", _base_html(titre, body_html), text, recipients, cc=cc)
 
 
 def notify_late_employees(factory, late_employees: list, recipients: list, cc: list = None):

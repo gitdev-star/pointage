@@ -15,7 +15,7 @@ def get_client_ip(request):
 
 
 def _serialize_value(v):
-    if isinstance(v, (datetime.date, datetime.datetime)):
+    if isinstance(v, (datetime.date, datetime.datetime, datetime.time)):
         return v.isoformat()
     if isinstance(v, decimal.Decimal):
         return float(v)

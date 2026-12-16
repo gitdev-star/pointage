@@ -258,7 +258,8 @@ function AssignmentTab({ hrClient, profiles, factories, departments }) {
 
 const EMPTY_LATE_FORM = { email: "", username: "", factory: "", recipient_type: "to", is_active: true };
 
-function LateAssignmentTab({ hrClient, factories }) {
+// Destinataires par usine (retards, absences justifiées)
+function FactoryAssignmentTab({ hrClient, factories, endpoint, description, emailHelp }) {
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading]         = useState(false);
   const [alert, setAlert]             = useState(null);
@@ -274,11 +275,11 @@ function LateAssignmentTab({ hrClient, factories }) {
   const fetchAssignments = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await hrClient.get("alerts/late-notifications/?page_size=100");
+      const res = await hrClient.get(`${endpoint}?page_size=100`);
       setAssignments(res.data.results || res.data);
     } catch { setAlert({ type: "error", msg: "Erreur chargement." }); }
     finally { setLoading(false); }
-  }, [hrClient]);
+  }, [hrClient, endpoint]);
 
   useEffect(() => { fetchAssignments(); }, [fetchAssignments]);
 
@@ -313,9 +314,9 @@ function LateAssignmentTab({ hrClient, factories }) {
         is_active: form.is_active,
       };
       if (editItem) {
-        await hrClient.patch(`alerts/late-notifications/${editItem.id}/`, payload);
+        await hrClient.patch(`${endpoint}${editItem.id}/`, payload);
       } else {
-        await hrClient.post("alerts/late-notifications/", payload);
+        await hrClient.post(endpoint, payload);
       }
       setAlert({ type: "success", msg: "Sauvegardé." });
       setDialog(false);
@@ -333,7 +334,7 @@ function LateAssignmentTab({ hrClient, factories }) {
   const handleDelete = async () => {
     setDeleting(true);
     try {
-      await hrClient.delete(`alerts/late-notifications/${deleteDialog.id}/`);
+      await hrClient.delete(`${endpoint}${deleteDialog.id}/`);
       setAlert({ type: "success", msg: "Supprimé." });
       setDeleteDialog(null);
       fetchAssignments();
@@ -345,7 +346,7 @@ function LateAssignmentTab({ hrClient, factories }) {
     <Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", mb: 2 }}>
         <Typography variant="body2" color="text.secondary">
-          Définissez qui reçoit, chaque jour à 10h00, la liste des employés en retard, par usine.
+          {description}
         </Typography>
         <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={openAdd}>
           Ajouter
@@ -434,7 +435,7 @@ function LateAssignmentTab({ hrClient, factories }) {
             </Box>
             <TextField size="small" label="Email *" value={form.email}
               onChange={e => setForm(p => ({ ...p, email: e.target.value }))}
-              type="email" helperText="Email où l'alerte retards sera envoyée" />
+              type="email" helperText={emailHelp} />
             <DirectoryUserPicker
               open={pickerOpen}
               onClose={() => setPickerOpen(false)}
@@ -921,6 +922,7 @@ export default function NotificationsRH() {
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 3 }}>
         <Tab label="Destinataires alertes CDD & Maternité" />
         <Tab label="Destinataires alertes Retards" />
+        <Tab label="Destinataires absences justifiées" />
         <Tab label="Destinataires rapport mensuel HC" />
         <Tab label="Destinataires plafond heures sup" />
         <Tab label="Configuration alertes" />
@@ -936,29 +938,43 @@ export default function NotificationsRH() {
       )}
 
       {tab === 1 && (
-        <LateAssignmentTab
+        <FactoryAssignmentTab
           hrClient={hrClient}
           factories={factories}
+          endpoint="alerts/late-notifications/"
+          description="Définissez qui reçoit, du lundi au vendredi à 11h00, la liste des employés en retard, par usine."
+          emailHelp="Email où l'alerte retards sera envoyée"
         />
       )}
 
       {tab === 2 && (
+        <FactoryAssignmentTab
+          hrClient={hrClient}
+          factories={factories}
+          endpoint="alerts/justified-absence-notifications/"
+          description="Définissez qui reçoit, du lundi au vendredi à 11h15, la liste des absents justifiés avec leur motif, par usine."
+          emailHelp="Email où la liste des absences justifiées sera envoyée"
+        />
+      )}
+
+      {tab === 3 && (
         <MonthlyReportAssignmentTab
           hrClient={hrClient}
         />
       )}
 
-      {tab === 3 && (
+      {tab === 4 && (
         <OvertimeLimitAssignmentTab hrClient={hrClient} />
       )}
 
-      {tab === 4 && (
+      {tab === 5 && (
         <Paper sx={{ p: 3 }} elevation={1}>
           <Typography fontWeight={700} mb={2}>Alertes automatiques configurées</Typography>
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <Alert severity="info">
               Les alertes CDD et Maternité sont envoyées chaque jour à <strong>7h00</strong>.
-              Les alertes Retards sont envoyées chaque jour à <strong>10h00</strong>.
+              Du lundi au vendredi, les alertes Retards sont envoyées à <strong>11h00</strong> et les
+              absences justifiées à <strong>11h15</strong>.
             </Alert>
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography fontWeight={600} mb={1}>⚠️ Alertes Fin de CDD</Typography>
@@ -974,8 +990,13 @@ export default function NotificationsRH() {
             </Paper>
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography fontWeight={600} mb={1}>⏰ Alertes Retards</Typography>
-              <Typography variant="body2">• Envoyée chaque matin à 10h00</Typography>
+              <Typography variant="body2">• Envoyée du lundi au vendredi à 11h00</Typography>
               <Typography variant="body2">• Liste des employés en retard, groupée par usine</Typography>
+            </Paper>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Typography fontWeight={600} mb={1}>📋 Absences justifiées</Typography>
+              <Typography variant="body2">• Envoyée du lundi au vendredi à 11h15</Typography>
+              <Typography variant="body2">• Employés sans pointage ayant un événement RH, avec le motif, groupés par usine</Typography>
             </Paper>
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography fontWeight={600} mb={1}>⏱️ Plafond heures supplémentaires</Typography>

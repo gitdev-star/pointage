@@ -13,15 +13,19 @@ DEBUT = time(7, 30)
 JUSQU_A_11H = [(time(7, 30), time(11, 0))]
 
 
+HABITUEL = datetime(2026, 12, 15, 7, 37)
+JAMAIS = datetime(2026, 12, 16, 0, 0)
+
+
 @pytest.mark.parametrize("permissions, attendu", [
-    ([], "07:37"),                                              # règle habituelle
-    (JUSQU_A_11H, "11:07"),                                     # arrivée autorisée à 11h
-    ([(time(14, 0), time(15, 0))], "07:37"),                    # permission l'après-midi
-    ([(time(7, 30), time(9, 0)), (time(9, 0), time(10, 0))], "10:07"),  # à la suite
-    ([(time(6, 0), time(7, 0))], "07:37"),                      # finit avant l'horaire
+    ([], HABITUEL),
+    (JUSQU_A_11H, JAMAIS),                                  # permission d'arrivée tardive
+    ([(time(14, 0), time(15, 0))], HABITUEL),               # permission l'après-midi
+    ([(time(14, 0), time(15, 0))] + JUSQU_A_11H, JAMAIS),   # les deux
+    ([(time(6, 0), time(7, 0))], HABITUEL),                 # finit avant l'horaire
 ])
 def test_seuil_retard(permissions, attendu):
-    assert seuil_retard(JOUR, DEBUT, permissions).strftime("%H:%M") == attendu
+    assert seuil_retard(JOUR, DEBUT, permissions) == attendu
 
 
 def _jour(heure_arrivee, depart=time(18, 0)):
@@ -34,7 +38,9 @@ def _jour(heure_arrivee, depart=time(18, 0)):
 
 @pytest.mark.parametrize("arrivee, permissions, en_retard", [
     (time(10, 50), JUSQU_A_11H, False),
-    (time(11, 20), JUSQU_A_11H, True),
+    (time(11, 20), JUSQU_A_11H, False),                     # après l'heure prévue : pas un retard
+    (time(15, 0), JUSQU_A_11H, False),
+    (time(9, 0), [(time(14, 0), time(16, 30))], True),      # permission l'après-midi seulement
     (time(10, 50), [], True),
 ])
 def test_analyse_jour(arrivee, permissions, en_retard):
