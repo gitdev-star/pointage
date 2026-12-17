@@ -13,7 +13,7 @@ from leaves.models import LeaveRequest, LeaveType
 pytestmark = pytest.mark.django_db
 
 JOUR = date(2026, 12, 15)
-API = "alerts.management.commands.send_justified_absences.requests.get"
+API = "alerts.listes_par_usine.requests.get"
 
 
 def _type(code, nom):
@@ -51,7 +51,7 @@ def test_conge_liste_avec_motif(employe):
     _lancer()
     assert len(mail.outbox) == 1
     assert (mail.outbox[0].to, mail.outbox[0].cc) == (["rh@example.com"], ["copie@example.com"])
-    assert "CONGE, le 15/12/2026" in mail.outbox[0].body
+    assert "CONGE | le 15/12/2026" in mail.outbox[0].body
 
 
 def test_permission_en_heure_est_justifiee(employe):

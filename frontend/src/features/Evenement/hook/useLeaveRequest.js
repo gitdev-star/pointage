@@ -16,6 +16,7 @@ export default function useLeaveRequests(filters) {
       if (filters?.search)     params.search = filters.search;
       if (filters?.leave_type) params.leave_type = filters.leave_type;
       if (filters?.factory)    params["employee__factory"] = filters.factory;
+      if (filters?.justificatif_manquant) params.justificatif_manquant = true;
       if (filters?.date_from)  params.date_from = filters.date_from;
       if (filters?.date_to)    params.date_to = filters.date_to;
 

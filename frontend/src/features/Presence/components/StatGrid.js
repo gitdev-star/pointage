@@ -101,6 +101,7 @@ function BadgeListModal({ config, attendanceData, onClose }) {
 const SITUATIONS = {
   A_VERIFIER:   { label: "À vérifier",   css: "bg-amber-50 text-amber-800" },
   JUSTIFIE:     { label: "Justifié",     css: "bg-green-50 text-green-800" },
+  EN_ATTENTE:   { label: "Justificatif manquant", css: "bg-orange-50 text-orange-800" },
   NON_JUSTIFIE: { label: "Non justifié", css: "bg-red-50 text-red-800" },
   DEPART:       { label: "Départ",       css: "bg-gray-100 text-gray-700" },
 };
@@ -138,7 +139,7 @@ function AbsentListModal({ people, onClose }) {
   const exportExcel = () => {
     const colonnes = [
       ["Matricule", 12], ["Nom", 42], ["ID pointeuse", 13], ["Site", 10], ["Département", 20],
-      ["Section", 26], ["Situation", 14], ["Motif", 34], ["Période", 28],
+      ["Section", 26], ["Situation", 22], ["Motif", 34], ["Période", 28],
     ];
     const lignes = list.map((p) => [
       String(p.employee_id ?? ""), // texte, pour garder les zéros du début

@@ -115,6 +115,11 @@ export default function Sidebar({ isOpen, onClose }) {
       module: "leaves",
     },
     {
+      to: "/hr/presence-physique",
+      label: "Contrôle de présence physique",
+      module: "presence_physique",
+    },
+    {
       to: "/hr/document",
       label: "Document RH",
       module: "contracts",

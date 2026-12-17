@@ -1,5 +1,6 @@
 import datetime
 import decimal
+from django.db.models.fields.files import FieldFile
 from django.forms.models import model_to_dict
 from .models import AuditLog
 from django.conf import settings
@@ -17,6 +18,8 @@ def get_client_ip(request):
 def _serialize_value(v):
     if isinstance(v, (datetime.date, datetime.datetime, datetime.time)):
         return v.isoformat()
+    if isinstance(v, FieldFile):
+        return v.name or None
     if isinstance(v, decimal.Decimal):
         return float(v)
     if hasattr(v, "pk"):

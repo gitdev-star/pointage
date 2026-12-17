@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import EmployeeSearch from "./EmployeSearch";
 import { CODES_PERMISSION, CODES_PERMISSION_HEURE } from "../constant/EventConstant";
+import { FORMATS_ACCEPTES, erreurFichier } from "../../../utils/fichierPrive";
 
 const dateLocale = () => {
   const d = new Date();
@@ -16,6 +17,7 @@ const EMPTY_FORM = {
   start_time: "",
   end_time: "",
   reason: "",
+  document: null,
 };
 
 const labelSt = {
@@ -64,6 +66,8 @@ export default function EvenementModal({
   const selectedType = leaveTypes.find(
     (type) => Number(type.id) === Number(form.leave_type)
   );
+
+  const justificatifRequis = Boolean(selectedType?.requires_document);
 
   const isHourly = CODES_PERMISSION_HEURE.includes(selectedType?.code);
 
@@ -144,6 +148,13 @@ export default function EvenementModal({
     }));
   };
 
+  const handleFichier = (event) => {
+    const fichier = event.target.files?.[0] || null;
+    const probleme = fichier && erreurFichier(fichier);
+    setForm((previous) => ({ ...previous, document: probleme ? null : fichier }));
+    setFormErrors((previous) => ({ ...previous, document: probleme || undefined }));
+  };
+
   const handleSave = async () => {
     const errors = {};
 
@@ -210,6 +221,8 @@ export default function EvenementModal({
         employee: Number(form.employee),
         leave_type: Number(form.leave_type),
       };
+
+      if (!justificatifRequis || !form.document) delete payload.document;
 
       if (isHourly) {
         payload.end_date = payload.start_date;
@@ -498,6 +511,27 @@ export default function EvenementModal({
             >
               {formErrors.days_requested ||
                 "Calculé automatiquement"}
+            </div>
+          </div>
+        )}
+
+        {justificatifRequis && (
+          <div style={{ marginBottom: 14 }}>
+            <label style={labelSt} htmlFor="justificatif">Justificatif (obligatoire)</label>
+
+            <input
+              id="justificatif"
+              type="file"
+              accept={FORMATS_ACCEPTES}
+              onChange={handleFichier}
+              style={{ fontSize: 13 }}
+            />
+
+            <div style={formErrors.document ? errorSt : helperSt}>
+              {formErrors.document ||
+                (form.document
+                  ? "PDF, JPG ou PNG, 10 Mo maximum."
+                  : "Sans fichier, l’événement reste « En attente » : l’absence n’est pas justifiée tant que le justificatif n’est pas joint.")}
             </div>
           </div>
         )}

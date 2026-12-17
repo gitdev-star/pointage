@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     "documents",
     "audit_log",
     "recruitment.apps.RecruitmentConfig",
+    "presence_physique",
 ]
 
 # ── Middleware ─────────────────────────────────────────

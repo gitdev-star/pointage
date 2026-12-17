@@ -1,5 +1,15 @@
 import hrClient from "../../../api/hrClient";
 
+// Avec un fichier, l'envoi se fait en formulaire ; sinon en JSON
+const corps = (data) => {
+  if (!data.document) return data;
+  const form = new FormData();
+  Object.entries(data).forEach(([cle, valeur]) => {
+    if (valeur !== null && valeur !== undefined) form.append(cle, valeur);
+  });
+  return form;
+};
+
 export const eventService = {
   // =============================
   // LEAVE REQUESTS
@@ -17,14 +27,14 @@ export const eventService = {
   async createRequest(data) {
     const response = await hrClient.post(
       "leaves/requests/",
-      data
+      corps(data)
     );
 
     return response.data;
   },
 
   async updateRequest(id, data) {
-    const response = await hrClient.patch(`leaves/requests/${id}/`, data);
+    const response = await hrClient.patch(`leaves/requests/${id}/`, corps(data));
 
     return response.data;
   },

@@ -159,6 +159,54 @@ class JustifiedAbsenceAssignment(models.Model):
         return f"{self.email} ({self.recipient_type}) ← {self.factory.name}"
 
 
+class NoPunchAssignment(models.Model):
+    """Destinataires de l'alerte « 3 jours sans pointage » de 11h30, par usine."""
+
+    RecipientType = LateAlertAssignment.RecipientType
+
+    factory        = models.ForeignKey("employees.Factory", on_delete=models.CASCADE,
+                                        related_name="no_punch_assignments")
+    email          = models.EmailField()
+    username       = models.CharField(max_length=150, blank=True, default="")
+    recipient_type = models.CharField(max_length=3, choices=RecipientType.choices,
+                                       default=RecipientType.TO)
+    is_active      = models.BooleanField(default=True)
+    created_at     = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["factory", "email"]
+        unique_together = ("factory", "email")
+        verbose_name = "Destinataire alerte non-pointage"
+        verbose_name_plural = "Destinataires alerte non-pointage"
+
+    def __str__(self):
+        return f"{self.email} ({self.recipient_type}) ← {self.factory.name}"
+
+
+class PresenceSheetAssignment(models.Model):
+    """Destinataires du rappel de 16h00 « fiches de présence à joindre », par usine."""
+
+    RecipientType = LateAlertAssignment.RecipientType
+
+    factory        = models.ForeignKey("employees.Factory", on_delete=models.CASCADE,
+                                        related_name="presence_sheet_assignments")
+    email          = models.EmailField()
+    username       = models.CharField(max_length=150, blank=True, default="")
+    recipient_type = models.CharField(max_length=3, choices=RecipientType.choices,
+                                       default=RecipientType.TO)
+    is_active      = models.BooleanField(default=True)
+    created_at     = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["factory", "email"]
+        unique_together = ("factory", "email")
+        verbose_name = "Destinataire rappel fiches de présence"
+        verbose_name_plural = "Destinataires rappel fiches de présence"
+
+    def __str__(self):
+        return f"{self.email} ({self.recipient_type}) ← {self.factory.name}"
+
+
 class DeviceAlertState(models.Model):
     """Last known reachability of each clocker, so we notify only when something changes."""
     ip_address       = models.CharField(max_length=64, unique=True)

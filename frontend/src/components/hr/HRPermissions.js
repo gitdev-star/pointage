@@ -115,6 +115,10 @@ const MODULES = [
     { key: "presence_read",  label: "Voir" },
     { key: "presence_write", label: "Modifier" },
   ]},
+  { key: "presence_physique", label: "Contrôle de présence physique", perms: [
+    { key: "presence_physique_read",  label: "Voir" },
+    { key: "presence_physique_write", label: "Joindre / Modifier" },
+  ]},
   { key: "retard", label: "Retards", perms: [
     { key: "retard_read", label: "Voir" },
   ]},

@@ -11,11 +11,12 @@ Lien entre les événements RH et les indicateurs de présence.
 """
 from collections import defaultdict
 
-from .models import CODES_PERMISSION_HEURE, LeaveRequest, MaternityLeave
+from .models import CODES_PERMISSION_HEURE, JUSTIFICATIF_MANQUANT, LeaveRequest, MaternityLeave
 
 JUSTIFIE     = "JUSTIFIE"
 NON_JUSTIFIE = "NON_JUSTIFIE"
 DEPART       = "DEPART"
+EN_ATTENTE   = "EN_ATTENTE"  # justifierait l'absence, mais le justificatif manque
 
 # Tout type absent de ces listes justifie l'absence : un type créé plus tard
 # par les RH (nouveau congé…) est donc pris en compte sans toucher au code.
@@ -24,8 +25,8 @@ CODES_DEPART = {"DEM", "LIC", "ENC", "FIN CDD", "FCD", "RETRAIT", "DCD"}
 
 # Si plusieurs événements couvrent la même journée, le premier l'emporte ; une
 # permission en heure passe après tout événement à la journée.
-PRIORITE = {JUSTIFIE: 0, DEPART: 1, NON_JUSTIFIE: 2}
-PRIORITE_HEURE = 3
+PRIORITE = {JUSTIFIE: 0, DEPART: 1, EN_ATTENTE: 2, NON_JUSTIFIE: 3}
+PRIORITE_HEURE = 4
 
 
 def classer(code):
@@ -35,6 +36,14 @@ def classer(code):
     if code in CODES_DEPART:
         return DEPART
     return JUSTIFIE
+
+
+def statut_evenement(code, justificatif_requis, document):
+    """Un événement sans son justificatif obligatoire ne justifie pas encore l'absence."""
+    statut = classer(code)
+    if statut == JUSTIFIE and justificatif_requis and not document:
+        return EN_ATTENTE
+    return statut
 
 
 def _hhmm(heure):
@@ -64,12 +73,12 @@ def situations_du_jour(jour):
         start_date__lte=jour, end_date__gte=jour,
     ).order_by("start_time", "pk").values_list(
         "employee_id", "leave_type__code", "leave_type__name",
-        "start_date", "end_date", "start_time", "end_time",
+        "start_date", "end_date", "start_time", "end_time", "justificatif_requis", "document",
     )
-    for emp, code, nom, debut, fin, h_debut, h_fin in evenements:
+    for emp, code, nom, debut, fin, h_debut, h_fin, requis, document in evenements:
         en_heure = code in CODES_PERMISSION_HEURE
         motif = f"{nom} ({_hhmm(h_debut)} – {_hhmm(h_fin)})" if en_heure and h_debut else nom
-        retenir(emp, classer(code), motif, debut, fin, en_heure)
+        retenir(emp, statut_evenement(code, requis, document), motif, debut, fin, en_heure)
 
     # Les congés de maternité ont aussi leur propre table
     maternites = MaternityLeave.objects.filter(
@@ -93,6 +102,7 @@ def permissions_en_heure(date_debut, date_fin):
     La clé est l'ID pointeuse, ou à défaut le matricule (même règle que
     badge-map). Les sorties détectées par la pointeuse de permissions sont
     exclues : ce sont des constats, pas des autorisations données à l'avance.
+    Une permission dont le justificatif manque n'est pas encore validée.
     """
     resultat = defaultdict(lambda: defaultdict(list))
     lignes = LeaveRequest.objects.filter(
@@ -100,7 +110,7 @@ def permissions_en_heure(date_debut, date_fin):
         start_date__gte=date_debut, start_date__lte=date_fin,
         start_time__isnull=False, end_time__isnull=False,
         auto_generated=False,
-    ).order_by("start_time").values_list(
+    ).exclude(JUSTIFICATIF_MANQUANT).order_by("start_time").values_list(
         "start_date", "start_time", "end_time",
         "employee__device_user_id", "employee__employee_id",
     )

@@ -47,6 +47,7 @@ const MODULES = [
   { key: "audit_logs",   label: "Journal d'audit",     perms: ["read"] },
   { key: "dashboard", label: "Tableau de bord", perms: ["read"] },
   { key: "presence",  label: "Présence",        perms: ["read", "write"] },
+  { key: "presence_physique", label: "Contrôle de présence physique", perms: ["read", "write"] },
   { key: "retard",    label: "Retards",         perms: ["read"] },
   { key: "devices",   label: "Appareils",       perms: ["read", "write"] },
 ];

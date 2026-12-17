@@ -659,6 +659,20 @@ async def get_present_days(
         jours.setdefault(jour, []).append(uid)
     return jours
 
+
+@router.get("/last-days", response_model=Dict[int, date])
+async def get_last_days(
+    date_to: date = Query(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """{user_id: dernier jour pointé} jusqu'à date_to inclus (alerte de non-pointage)."""
+    result = await db.execute(
+        select(Attendance.user_id, func.max(Attendance.date))
+        .where(Attendance.date <= date_to)
+        .group_by(Attendance.user_id)
+    )
+    return {uid: jour for uid, jour in result.all()}
+
 # --------------------------------------------------
 # GROUPED ATTENDANCE — first/last punch per user per day
 # --------------------------------------------------

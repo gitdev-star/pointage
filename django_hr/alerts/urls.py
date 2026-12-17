@@ -9,6 +9,8 @@ from .views import (
     JustifiedAbsenceAssignmentViewSet,
     LateAlertAssignmentViewSet,
     MonthlyLateReportAssignmentViewSet,
+    NoPunchAssignmentViewSet,
+    PresenceSheetAssignmentViewSet,
     OvertimeLimitAssignmentViewSet,
 )
 
@@ -20,6 +22,10 @@ router.register("late-notifications", LateAlertAssignmentViewSet, basename="late
 router.register(
     "justified-absence-notifications", JustifiedAbsenceAssignmentViewSet,
     basename="justified-absence-notification",
+)
+router.register("no-punch-notifications", NoPunchAssignmentViewSet, basename="no-punch-notification")
+router.register(
+    "presence-sheet-notifications", PresenceSheetAssignmentViewSet, basename="presence-sheet-notification",
 )
 router.register("monthly-hc-notifications", MonthlyLateReportAssignmentViewSet, basename="monthly-hc-notification")
 router.register("overtime-limit-notifications", OvertimeLimitAssignmentViewSet, basename="overtime-limit-notification")

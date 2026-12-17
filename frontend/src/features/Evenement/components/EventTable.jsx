@@ -15,7 +15,44 @@ import {
   Tooltip,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
+import AttachFileIcon from "@mui/icons-material/AttachFile";
+import { ouvrirFichierPrive } from "../../../utils/fichierPrive";
 import { CODES_PERMISSION_HEURE } from "../constant/EventConstant";
+
+function JustificatifCell({ request, onJoindre }) {
+  const { justificatif_joint: joint, en_attente_justificatif: enAttente } = request;
+
+  if (!joint && !enAttente) return "—";
+
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+      {joint ? (
+        <Chip
+          label="Voir"
+          size="small"
+          color="success"
+          variant="outlined"
+          onClick={() => ouvrirFichierPrive(`leaves/requests/${request.id}/justificatif/`)}
+        />
+      ) : (
+        <Chip label="En attente" size="small" color="warning" />
+      )}
+
+      {onJoindre && (
+        <Tooltip title={joint ? "Remplacer le justificatif" : "Joindre le justificatif"}>
+          <IconButton
+            size="small"
+            color="primary"
+            aria-label={`${joint ? "Remplacer" : "Joindre"} le justificatif de ${request.employee_name}`}
+            onClick={() => onJoindre(request)}
+          >
+            <AttachFileIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      )}
+    </Box>
+  );
+}
 
 const LAST_ACTION_LABELS = {
   CREATE: {
@@ -162,6 +199,7 @@ export default function EventTable({
   requests = [],
   loading = false,
   onEditHeures,
+  onJoindre,
 }) {
   if (loading) {
     return (
@@ -177,7 +215,7 @@ export default function EventTable({
     );
   }
 
-  const colSpan = 7;
+  const colSpan = 8;
 
   return (
     <TableContainer
@@ -216,6 +254,10 @@ export default function EventTable({
 
             <TableCell>
               <strong>Motif</strong>
+            </TableCell>
+
+            <TableCell>
+              <strong>Justificatif</strong>
             </TableCell>
 
             <TableCell>
@@ -362,6 +404,10 @@ export default function EventTable({
                     }}
                   >
                     {request.reason || "—"}
+                  </TableCell>
+
+                  <TableCell>
+                    <JustificatifCell request={request} onJoindre={onJoindre} />
                   </TableCell>
 
                   <TableCell>

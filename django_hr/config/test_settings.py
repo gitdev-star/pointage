@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "audit_log",
     "testsupport",
     "recruitment.apps.RecruitmentConfig",
+    "presence_physique",
 ]
 
 import dj_database_url

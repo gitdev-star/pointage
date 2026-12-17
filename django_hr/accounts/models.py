@@ -65,6 +65,8 @@ class HRProfile(models.Model):
     perm_dashboard_read = models.BooleanField(default=False)
     perm_presence_read  = models.BooleanField(default=False)
     perm_presence_write = models.BooleanField(default=False)
+    perm_presence_physique_read  = models.BooleanField(default=False)
+    perm_presence_physique_write = models.BooleanField(default=False)
     perm_retard_read    = models.BooleanField(default=False)
     perm_devices_read   = models.BooleanField(default=False)
     perm_devices_write  = models.BooleanField(default=False)
@@ -134,7 +136,8 @@ class HRProfile(models.Model):
                 "employees", "payroll", "leaves", "reports", "shifts",
                 "recruitment", "contracts", "sanctions", "retraite",
                 "pay_events", "alerts", "organisation", "hr_events", "hr_users",
-                "transport", "cantine", "horaire", "audit_logs", "dashboard", "presence", "retard", "devices"
+                "transport", "cantine", "horaire", "audit_logs", "dashboard", "presence", "retard", "devices",
+                "presence_physique",
             ]
         modules = []
         if self.perm_employees_read:
@@ -184,4 +187,6 @@ class HRProfile(models.Model):
             modules.append("retard")
         if self.perm_devices_read:
             modules.append("devices")
+        if self.perm_presence_physique_read:
+            modules.append("presence_physique")
         return modules

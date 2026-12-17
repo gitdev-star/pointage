@@ -720,30 +720,63 @@ def notify_monthly_hc_late_report(month: int, year: int, min_late: int, rows: li
     return ok
 
 
-def notify_justified_absences(factory, jour, absents: list, recipients: list, cc: list = None):
-    """absents : [{full_name, employee_id, department, job_title, motif, periode}]"""
-    count = len(absents)
-    titre = f"Absences justifiées du {jour:%d/%m/%Y} — {factory.name}"
-    champs = ("full_name", "employee_id", "department", "job_title", "motif", "periode")
+def _envoyer_liste(titre, intro_html, colonnes: dict, lignes: list, recipients: list, cc: list = None):
+    """Mail avec un tableau. colonnes : {"Titre": "clé de la ligne"}."""
     cellule = "<td style='padding:6px;border-bottom:1px solid #eee;'>"
     entete = "<th style='padding:8px;text-align:left;'>"
     rows = "".join(
-        "<tr>" + "".join(f"{cellule}{escape(str(a[c]))}</td>" for c in champs) + "</tr>"
-        for a in absents
+        "<tr>" + "".join(f"{cellule}{escape(str(ligne[c]))}</td>" for c in colonnes.values()) + "</tr>"
+        for ligne in lignes
     )
     body_html = "".join([
-        f"<p><strong>{count}</strong> personne(s) absente(s) avec justification ",
-        f"pour <strong>{escape(factory.name)}</strong>.</p>",
+        f"<p>{intro_html}</p>",
         "<table style='border-collapse:collapse;width:100%;'>",
         "<tr style='background:#1565c0;color:#fff;'>",
-        "".join(f"{entete}{t}</th>" for t in ("Nom", "Matricule", "Département", "Poste", "Motif", "Période")),
+        "".join(f"{entete}{t}</th>" for t in colonnes),
         "</tr>", rows, "</table>",
     ])
-    text = "\n".join([titre, f"Nombre : {count}"] + [
-        f"- {a['full_name']} ({a['employee_id']}) [{a['department']}] : {a['motif']}, {a['periode']}"
-        for a in absents
+    text = "\n".join([titre, f"Nombre : {len(lignes)}"] + [
+        "- " + " | ".join(str(ligne[c]) for c in colonnes.values()) for ligne in lignes
     ])
-    return _send(f"[RH] {titre} ({count})", _base_html(titre, body_html), text, recipients, cc=cc)
+    return _send(f"[RH] {titre} ({len(lignes)})", _base_html(titre, body_html), text, recipients, cc=cc)
+
+
+def notify_justified_absences(factory, jour, absents: list, recipients: list, cc: list = None):
+    """absents : [{full_name, employee_id, department, job_title, motif, periode}]"""
+    return _envoyer_liste(
+        f"Absences justifiées du {jour:%d/%m/%Y} — {factory.name}",
+        f"<strong>{len(absents)}</strong> personne(s) absente(s) avec justification "
+        f"pour <strong>{escape(factory.name)}</strong>.",
+        {"Nom": "full_name", "Matricule": "employee_id", "Département": "department",
+         "Poste": "job_title", "Motif": "motif", "Période": "periode"},
+        absents, recipients, cc,
+    )
+
+
+def notify_no_punch(factory, jour, absents: list, recipients: list, cc: list = None):
+    """absents : [{full_name, employee_id, department, job_title, dernier, duree}]"""
+    return _envoyer_liste(
+        f"Sans pointage depuis 3 jours ou plus, au {jour:%d/%m/%Y} — {factory.name}",
+        f"<strong>{len(absents)}</strong> personne(s) de <strong>{escape(factory.name)}</strong> sans pointage "
+        "depuis au moins 3 jours ouvrés, sans événement qui le justifie. "
+        "Pour retirer une personne de cette liste, saisissez son événement (congé, repos médical, départ…) "
+        "et joignez le justificatif s'il est demandé.",
+        {"Nom": "full_name", "Matricule": "employee_id", "Département": "department",
+         "Poste": "job_title", "Dernier pointage": "dernier", "Jours ouvrés sans pointage": "duree"},
+        absents, recipients, cc,
+    )
+
+
+def notify_presence_sheets(factory, jour, departements: list, recipients: list, cc: list = None):
+    """departements : [{nom, effectif}] dont la fiche signée n'est pas encore jointe"""
+    return _envoyer_liste(
+        f"Fiches de présence à joindre, {jour:%d/%m/%Y} — {factory.name}",
+        f"<strong>{len(departements)}</strong> fiche(s) de présence de <strong>{escape(factory.name)}</strong> "
+        f"ne sont pas encore jointes pour le {jour:%d/%m/%Y}. Merci de les scanner et de les joindre dans "
+        "« Contrôle de présence physique ».",
+        {"Département": "nom", "Effectif": "effectif"},
+        departements, recipients, cc,
+    )
 
 
 def notify_late_employees(factory, late_employees: list, recipients: list, cc: list = None):

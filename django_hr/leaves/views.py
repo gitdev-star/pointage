@@ -17,6 +17,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 from accounts.permissions import require_perm
+from config.fichiers import reponse_fichier
 from io import BytesIO
 from calendar import monthrange
 from openpyxl import Workbook
@@ -38,6 +39,7 @@ from audit_log.utils import log_action, diff_dict, snapshot
 
 from .models import (
     CODES_PERMISSION_HEURE,
+    JUSTIFICATIF_MANQUANT,
     PROTECTED_LEAVE_CODES,
     LeaveBalance,
     LeaveRequest,
@@ -186,10 +188,14 @@ class LeaveBalanceViewSet(viewsets.ModelViewSet):
 class LeaveRequestFilter(django_filters.FilterSet):
     date_from = django_filters.DateFilter(method="filter_date_from")
     date_to   = django_filters.DateFilter(method="filter_date_to")
+    justificatif_manquant = django_filters.BooleanFilter(method="filter_justificatif_manquant")
 
     class Meta:
         model  = LeaveRequest
         fields = ["employee", "leave_type", "employee__factory"]
+
+    def filter_justificatif_manquant(self, queryset, name, value):
+        return queryset.filter(JUSTIFICATIF_MANQUANT) if value else queryset
 
     def filter_date_from(self, queryset, name, value):
         # Garde les événements encore actifs à partir de date_from
@@ -394,6 +400,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             "duration_hours",
             "reason",
             "document",
+            "justificatif_requis",
             "created_at",
             "updated_at",
             "employee__id",
@@ -422,7 +429,19 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
         # défaut du ViewSet (JWT HR classique).
         if self.action == "auto_permission":
             return [AllowAny()]
+        if self.action == "justificatif":
+            return [require_perm("leaves_read")()]
         return super().get_permissions()
+
+    @action(detail=True, methods=["get"])
+    def justificatif(self, request, pk=None):
+        """Ouvre le justificatif (document médical possible : droit « Congés »)."""
+        leave = self.get_object()
+        if not leave.document:
+            return Response({"detail": "Aucun justificatif joint."}, status=404)
+        return reponse_fichier(
+            leave.document, f"justificatif_{leave.employee.employee_id}_{leave.start_date:%Y-%m-%d}"
+        )
 
     @action(detail=False, methods=["post"], url_path="auto-permission")
     def auto_permission(self, request):
@@ -717,6 +736,9 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
 
         events_by_employee = {}
 
+        # {(employé, jour): codes dont le justificatif manque encore}
+        codes_en_attente = {}
+
         for event in events:
             events_by_employee.setdefault(
                 event.employee_id,
@@ -746,6 +768,8 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
 
                 if event.leave_type.code not in codes:
                     codes.append(event.leave_type.code)
+                if event.en_attente_justificatif:
+                    codes_en_attente.setdefault(key, set()).add(event.leave_type.code)
 
                 current_date += timedelta(days=1)
 
@@ -1038,10 +1062,11 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                     [],
                 )
 
+                en_attente = codes_en_attente.get((employee.id, current_date), ())
                 weekend = current_date.weekday() >= 5
                 displayed_value = valeur_du_jour(
                     current_date,
-                    codes,
+                    [f"{code} (en attente)" if code in en_attente else code for code in codes],
                     a_pointe=badge in pointages.get(current_date.isoformat(), ()),
                     absence_possible=(
                         badge is not None
@@ -1052,7 +1077,8 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                     ),
                 )
 
-                # Les totaux comptent ce qui est affiché dans les cases
+                # Les totaux comptent ce qui est affiché dans les cases, sauf les
+                # événements sans justificatif, pas encore validés
                 if displayed_value == "OK":
                     fill = EXCEL_OK_FILL
                     ok_count += 1
@@ -1062,7 +1088,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                     absence = not codes
                     fill = EXCEL_ABSENCE_FILL if absence else EXCEL_EVENT_FILL
                     for code in ([CODE_ABSENCE] if absence else codes):
-                        if code in employee_code_counts:
+                        if code in employee_code_counts and code not in en_attente:
                             employee_code_counts[code] += 1
 
                 cell = monthly_sheet.cell(
@@ -1156,6 +1182,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             "Site",
             "Section",
             "Motif",
+            "Justificatif",
         ]
 
         for column_index, header in enumerate(
@@ -1214,6 +1241,11 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
                     else ""
                 ),
                 event.reason or "",
+                (
+                    "Joint" if event.document
+                    else "En attente" if event.en_attente_justificatif
+                    else ""
+                ),
             ]
 
             for column_index, value in enumerate(
@@ -1264,7 +1296,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
 
         if events:
             detail_sheet.auto_filter.ref = (
-                f"A1:P{len(events) + 1}"
+                f"A1:Q{len(events) + 1}"
             )
 
         autosize_worksheet(

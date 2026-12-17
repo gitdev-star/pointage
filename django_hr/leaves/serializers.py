@@ -247,6 +247,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from rest_framework import serializers
+from config.fichiers import valider_piece_jointe
 from .models import CODES_PERMISSION_HEURE, LeaveType, LeaveBalance, LeaveRequest, MaternityLeave
 from decimal import Decimal
 from datetime import datetime
@@ -287,11 +288,17 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
     last_action_at  = serializers.DateTimeField(read_only=True, allow_null=True)
     last_action_by  = serializers.CharField(read_only=True, allow_null=True)
 
+    # Jamais renvoyé : le fichier s'ouvre par /requests/<id>/justificatif/
+    document        = serializers.FileField(write_only=True, required=False, validators=[valider_piece_jointe])
+    justificatif_joint = serializers.SerializerMethodField()
+    en_attente_justificatif = serializers.BooleanField(read_only=True)
+
     class Meta:
         model = LeaveRequest
         fields = "__all__"
         read_only_fields = [
             "duration_hours",
+            "justificatif_requis",
             # ── NOUVEAU ── jamais modifiables via le formulaire manuel,
             # seule la vue auto_permission (création directe via .create(),
             # pas via ce serializer) peut les définir.
@@ -299,6 +306,9 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             "source_attendance_out_id",
             "source_attendance_in_id",
         ]
+
+    def get_justificatif_joint(self, obj):
+        return bool(obj.document)
 
     def get_duration_formatted(self, obj):
         if obj.start_time and obj.end_time:
@@ -435,6 +445,7 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
         ).quantize(Decimal("0.01"))
 
     def create(self, validated_data):
+        validated_data["justificatif_requis"] = validated_data["leave_type"].requires_document
         validated_data["duration_hours"] = (
             self.calculate_duration(validated_data)
         )
@@ -442,6 +453,9 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
+        nouveau_type = validated_data.get("leave_type")
+        if nouveau_type and nouveau_type != instance.leave_type:
+            validated_data["justificatif_requis"] = nouveau_type.requires_document
         validated_data["duration_hours"] = (
             self.calculate_duration(validated_data)
         )

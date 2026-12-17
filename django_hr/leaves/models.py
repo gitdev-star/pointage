@@ -185,6 +185,7 @@
 
 from django.db import models
 from employees.models import Employee
+from config.fichiers import nom_prive
 
 
 
@@ -256,6 +257,16 @@ class LeaveBalance(models.Model):
         return f"{self.employee} / {self.leave_type.code} / {self.year}"
 
 
+def chemin_justificatif(instance, nom):
+    return nom_prive("justificatifs", nom)
+
+
+# Événement enregistré mais pas encore validé : son justificatif manque
+JUSTIFICATIF_MANQUANT = models.Q(justificatif_requis=True) & (
+    models.Q(document__isnull=True) | models.Q(document="")
+)
+
+
 class LeaveRequest(models.Model):
 
     employee = models.ForeignKey(
@@ -266,7 +277,11 @@ class LeaveRequest(models.Model):
     end_date = models.DateField()
     days_requested = models.DecimalField(max_digits=5, decimal_places=1)
     reason = models.TextField(blank=True)
-    document = models.FileField(upload_to="leaves/documents/", null=True, blank=True)
+    document = models.FileField(upload_to=chemin_justificatif, null=True, blank=True)
+    justificatif_requis = models.BooleanField(
+        default=False,
+        help_text="Copié du type à la création : les événements plus anciens ne sont pas concernés.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     start_time = models.TimeField(
@@ -309,6 +324,10 @@ class LeaveRequest(models.Model):
             models.Index(fields=["employee"]),
             models.Index(fields=["start_date", "end_date"]),
         ]
+
+    @property
+    def en_attente_justificatif(self):
+        return self.justificatif_requis and not self.document
 
     def __str__(self):
         return (

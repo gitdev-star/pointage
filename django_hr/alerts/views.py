@@ -24,11 +24,19 @@ from .email_utils import (
     notify_bulk_sent,
 )
 
-from .models import JustifiedAbsenceAssignment, LateAlertAssignment, MonthlyLateReportAssignment
+from .models import (
+    JustifiedAbsenceAssignment,
+    LateAlertAssignment,
+    MonthlyLateReportAssignment,
+    NoPunchAssignment,
+    PresenceSheetAssignment,
+)
 from .serializers import (
     JustifiedAbsenceAssignmentSerializer,
     LateAlertAssignmentSerializer,
     MonthlyLateReportAssignmentSerializer,
+    NoPunchAssignmentSerializer,
+    PresenceSheetAssignmentSerializer,
 )
 
 
@@ -384,6 +392,22 @@ class LateAlertAssignmentViewSet(viewsets.ModelViewSet):
 class JustifiedAbsenceAssignmentViewSet(viewsets.ModelViewSet):
     queryset = JustifiedAbsenceAssignment.objects.select_related("factory").all()
     serializer_class = JustifiedAbsenceAssignmentSerializer
+    permission_classes = [require_perm("alerts_read")]
+    filter_backends  = [DjangoFilterBackend]
+    filterset_fields = ["factory", "is_active"]
+
+
+class NoPunchAssignmentViewSet(viewsets.ModelViewSet):
+    queryset = NoPunchAssignment.objects.select_related("factory").all()
+    serializer_class = NoPunchAssignmentSerializer
+    permission_classes = [require_perm("alerts_read")]
+    filter_backends  = [DjangoFilterBackend]
+    filterset_fields = ["factory", "is_active"]
+
+
+class PresenceSheetAssignmentViewSet(viewsets.ModelViewSet):
+    queryset = PresenceSheetAssignment.objects.select_related("factory").all()
+    serializer_class = PresenceSheetAssignmentSerializer
     permission_classes = [require_perm("alerts_read")]
     filter_backends  = [DjangoFilterBackend]
     filterset_fields = ["factory", "is_active"]

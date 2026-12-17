@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
-import { Box, TextField, Button, FormControl, InputLabel, Select, MenuItem } from "@mui/material";
+import {
+  Box, TextField, Button, Checkbox, FormControl, FormControlLabel, InputLabel, Select, MenuItem,
+} from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -97,6 +99,17 @@ export default function EventFilters({ filters, onChange, onAdd, onRefresh, leav
           value={filters.search}
           onChange={(e) => onChange("search", e.target.value)}
           sx={{ minWidth: 280 }}
+        />
+
+        <FormControlLabel
+          control={
+            <Checkbox
+              size="small"
+              checked={Boolean(filters.justificatif_manquant)}
+              onChange={(e) => onChange("justificatif_manquant", e.target.checked)}
+            />
+          }
+          label="Justificatif manquant"
         />
       </Box>
 

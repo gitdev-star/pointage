@@ -258,7 +258,7 @@ function AssignmentTab({ hrClient, profiles, factories, departments }) {
 
 const EMPTY_LATE_FORM = { email: "", username: "", factory: "", recipient_type: "to", is_active: true };
 
-// Destinataires par usine (retards, absences justifiées)
+// Destinataires par usine (retards, absences justifiées, non-pointage, fiches de présence)
 function FactoryAssignmentTab({ hrClient, factories, endpoint, description, emailHelp }) {
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading]         = useState(false);
@@ -923,6 +923,8 @@ export default function NotificationsRH() {
         <Tab label="Destinataires alertes CDD & Maternité" />
         <Tab label="Destinataires alertes Retards" />
         <Tab label="Destinataires absences justifiées" />
+        <Tab label="Destinataires non-pointage 3 jours" />
+        <Tab label="Destinataires fiches de présence" />
         <Tab label="Destinataires rapport mensuel HC" />
         <Tab label="Destinataires plafond heures sup" />
         <Tab label="Configuration alertes" />
@@ -958,23 +960,44 @@ export default function NotificationsRH() {
       )}
 
       {tab === 3 && (
+        <FactoryAssignmentTab
+          hrClient={hrClient}
+          factories={factories}
+          endpoint="alerts/no-punch-notifications/"
+          description="Définissez qui reçoit, du lundi au vendredi à 11h30, la liste des personnes sans pointage depuis 3 jours ouvrés ou plus, par usine."
+          emailHelp="Email où l'alerte de non-pointage sera envoyée"
+        />
+      )}
+
+      {tab === 4 && (
+        <FactoryAssignmentTab
+          hrClient={hrClient}
+          factories={factories}
+          endpoint="alerts/presence-sheet-notifications/"
+          description="Définissez qui reçoit, du lundi au vendredi à 16h00, le rappel des fiches de présence à joindre, par usine."
+          emailHelp="Email où le rappel des fiches de présence sera envoyé"
+        />
+      )}
+
+      {tab === 5 && (
         <MonthlyReportAssignmentTab
           hrClient={hrClient}
         />
       )}
 
-      {tab === 4 && (
+      {tab === 6 && (
         <OvertimeLimitAssignmentTab hrClient={hrClient} />
       )}
 
-      {tab === 5 && (
+      {tab === 7 && (
         <Paper sx={{ p: 3 }} elevation={1}>
           <Typography fontWeight={700} mb={2}>Alertes automatiques configurées</Typography>
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <Alert severity="info">
               Les alertes CDD et Maternité sont envoyées chaque jour à <strong>7h00</strong>.
-              Du lundi au vendredi, les alertes Retards sont envoyées à <strong>11h00</strong> et les
-              absences justifiées à <strong>11h15</strong>.
+              Du lundi au vendredi, les alertes Retards sont envoyées à <strong>11h00</strong>, les
+              absences justifiées à <strong>11h15</strong>,
+              le non-pointage à <strong>11h30</strong> et le rappel des fiches de présence à <strong>16h00</strong>.
             </Alert>
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography fontWeight={600} mb={1}>⚠️ Alertes Fin de CDD</Typography>
@@ -997,6 +1020,17 @@ export default function NotificationsRH() {
               <Typography fontWeight={600} mb={1}>📋 Absences justifiées</Typography>
               <Typography variant="body2">• Envoyée du lundi au vendredi à 11h15</Typography>
               <Typography variant="body2">• Employés sans pointage ayant un événement RH, avec le motif, groupés par usine</Typography>
+            </Paper>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Typography fontWeight={600} mb={1}>🚫 Non-pointage à partir de 3 jours</Typography>
+              <Typography variant="body2">• Envoyée du lundi au vendredi à 11h30</Typography>
+              <Typography variant="body2">• Employés sans pointage depuis 3 jours ouvrés ou plus, sans événement qui le justifie</Typography>
+              <Typography variant="body2">• Week-ends, jours fériés et fermetures de l'usine non comptés</Typography>
+            </Paper>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Typography fontWeight={600} mb={1}>📝 Fiches de présence physique</Typography>
+              <Typography variant="body2">• Envoyé du lundi au vendredi à 16h00, seulement s'il manque des fiches</Typography>
+              <Typography variant="body2">• Départements choisis dans « Contrôle de présence physique »</Typography>
             </Paper>
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography fontWeight={600} mb={1}>⏱️ Plafond heures supplémentaires</Typography>
