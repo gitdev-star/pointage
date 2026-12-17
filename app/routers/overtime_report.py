@@ -50,6 +50,7 @@ async def get_overtime_report(
         None,
         description="Omis : HC exclus. 'ALL' : tout le monde. Un code : uniquement ce groupe.",
     ),
+    include_all: bool = Query(False, description="Inclut les jours pointés sans HS."),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Heures supplémentaires par employé sur la période (employés sans HS omis)."""
@@ -58,7 +59,7 @@ async def get_overtime_report(
     if (date_to - date_from).days > 62:
         raise HTTPException(status_code=400, detail="Période limitée à 62 jours")
 
-    report = await compute_overtime_report(db, date_from, date_to, classification)
+    report = await compute_overtime_report(db, date_from, date_to, classification, include_all)
     return OvertimeReportResponseSchema(
         date_from   = report.date_from,
         date_to     = report.date_to,

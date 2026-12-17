@@ -69,11 +69,13 @@ async def compute_overtime_report(
     date_from:      date,
     date_to:        date,
     classification: Optional[str] = None,
+    include_all:    bool = False,
 ) -> OvertimeReportResult:
     """
     classification=None  → par défaut : HC exclus (non-cadres uniquement)
     classification="ALL" → tout le monde
     classification="XYZ" → uniquement la classification XYZ
+    include_all=True     → aussi les jours pointés sans HS (contrôle des autorisations)
     """
     loop = asyncio.get_event_loop()
 
@@ -151,7 +153,7 @@ async def compute_overtime_report(
         days_out: List[OvertimeDay] = []
         for row in day_rows:
             d = _analyze_day(row, rules)
-            if not d.is_overtime:
+            if not d.is_overtime and not include_all:
                 continue
             days_out.append(OvertimeDay(
                 date           = d.date,
@@ -165,7 +167,7 @@ async def compute_overtime_report(
         employees.append(OvertimeEmployee(
             user_id        = uid,
             overtime_hours = round(sum(d.overtime_hours for d in days_out), 2),
-            overtime_days  = len(days_out),
+            overtime_days  = sum(1 for d in days_out if d.overtime_hours > 0),
             days           = days_out,
             clocker_group  = group_of.get(uid),
         ))

@@ -120,6 +120,11 @@ export default function Sidebar({ isOpen, onClose }) {
       module: "presence_physique",
     },
     {
+      to: "/hr/heures-sup",
+      label: "Autorisations HS",
+      module: "heures_sup",
+    },
+    {
       to: "/hr/document",
       label: "Document RH",
       module: "contracts",

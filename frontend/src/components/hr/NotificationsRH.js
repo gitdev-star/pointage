@@ -964,7 +964,7 @@ export default function NotificationsRH() {
           hrClient={hrClient}
           factories={factories}
           endpoint="alerts/no-punch-notifications/"
-          description="Définissez qui reçoit, du lundi au vendredi à 11h30, la liste des personnes sans pointage depuis 3 jours ouvrés ou plus, par usine."
+          description="Définissez qui reçoit, du lundi au vendredi à 11h30, la liste des personnes sans pointage depuis 3 jours ouvrés ou plus, par usine. Les mêmes personnes reçoivent à 10h00 le contrôle des autorisations HS."
           emailHelp="Email où l'alerte de non-pointage sera envoyée"
         />
       )}
@@ -1026,6 +1026,11 @@ export default function NotificationsRH() {
               <Typography variant="body2">• Envoyée du lundi au vendredi à 11h30</Typography>
               <Typography variant="body2">• Employés sans pointage depuis 3 jours ouvrés ou plus, sans événement qui le justifie</Typography>
               <Typography variant="body2">• Week-ends, jours fériés et fermetures de l'usine non comptés</Typography>
+            </Paper>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Typography fontWeight={600} mb={1}>⏱️ Contrôle des autorisations HS</Typography>
+              <Typography variant="body2">• Envoyé du lundi au vendredi à 10h00 pour la veille ; le lundi, pour vendredi, samedi et dimanche</Typography>
+              <Typography variant="body2">• Mêmes destinataires que le non-pointage 3 jours, cadres non concernés</Typography>
             </Paper>
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography fontWeight={600} mb={1}>📝 Fiches de présence physique</Typography>

@@ -34,6 +34,7 @@ import EmployeeList from "./features/Employe/page/EmployeListe";
 import EmployeeFiche from "./features/Employe/page/EmployeFiche";
 import EventsPage from "./features/Evenement/page/EvenementPage";
 import PresencePhysiquePage from "./features/PresencePhysique/PresencePhysiquePage";
+import HeuresSupPage from "./features/HeuresSup/HeuresSupPage";
 import DocumentsRH from "./features/DocumentRH/page/DocumentPage";
 import HRAttendanceDashboard from "./features/Presence/page/PresencePage";
 import SanctionPage from "./features/Sanction/page/SanctionPage";
@@ -76,6 +77,7 @@ function App() {
           <Route path="hr/import"           element={<EmployeeImport />} />
           <Route path="hr/leaves"           element={<EventsPage />} />
           <Route path="hr/presence-physique" element={<ProtectedRoute module="presence_physique"><PresencePhysiquePage /></ProtectedRoute>} />
+          <Route path="hr/heures-sup" element={<ProtectedRoute module="heures_sup"><HeuresSupPage /></ProtectedRoute>} />
           <Route path="hr/payroll"          element={<Payroll />} />
           <Route path="hr/reports"          element={<Reports />} />
           <Route path="hr/shifts"           element={<ShiftsEvents />} />

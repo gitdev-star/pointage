@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     "audit_log",
     "recruitment.apps.RecruitmentConfig",
     "presence_physique",
+    "heures_sup",
 ]
 
 # ── Middleware ─────────────────────────────────────────

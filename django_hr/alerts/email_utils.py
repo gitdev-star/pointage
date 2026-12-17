@@ -720,8 +720,10 @@ def notify_monthly_hc_late_report(month: int, year: int, min_late: int, rows: li
     return ok
 
 
-def _envoyer_liste(titre, intro_html, colonnes: dict, lignes: list, recipients: list, cc: list = None):
-    """Mail avec un tableau. colonnes : {"Titre": "clé de la ligne"}."""
+def _envoyer_liste(titre, intro_html, colonnes: dict, lignes: list, recipients: list, cc: list = None, total=None):
+    """Mail avec un tableau. colonnes : {"Titre": "clé de la ligne"}.
+    total : nombre réel, quand « lignes » n'en montre qu'une partie."""
+    total = len(lignes) if total is None else total
     cellule = "<td style='padding:6px;border-bottom:1px solid #eee;'>"
     entete = "<th style='padding:8px;text-align:left;'>"
     rows = "".join(
@@ -735,10 +737,10 @@ def _envoyer_liste(titre, intro_html, colonnes: dict, lignes: list, recipients: 
         "".join(f"{entete}{t}</th>" for t in colonnes),
         "</tr>", rows, "</table>",
     ])
-    text = "\n".join([titre, f"Nombre : {len(lignes)}"] + [
+    text = "\n".join([titre, f"Nombre : {total}"] + [
         "- " + " | ".join(str(ligne[c]) for c in colonnes.values()) for ligne in lignes
     ])
-    return _send(f"[RH] {titre} ({len(lignes)})", _base_html(titre, body_html), text, recipients, cc=cc)
+    return _send(f"[RH] {titre} ({total})", _base_html(titre, body_html), text, recipients, cc=cc)
 
 
 def notify_justified_absences(factory, jour, absents: list, recipients: list, cc: list = None):
@@ -776,6 +778,32 @@ def notify_presence_sheets(factory, jour, departements: list, recipients: list, 
         "« Contrôle de présence physique ».",
         {"Département": "nom", "Effectif": "effectif"},
         departements, recipients, cc,
+    )
+
+
+HS_LIGNES_MAX = 100
+
+
+def notify_overtime_check(factory, periode, anomalies: list, sans_liste: list, recipients: list, cc: list = None):
+    """anomalies : [{date, nom, matricule, section, horaire, pointees, situation}]
+    sans_liste : [(jour, nombre de personnes avec HS)] quand aucune liste n'a été saisie."""
+    intro = [
+        f"Contrôle des heures supplémentaires de <strong>{escape(factory.name)}</strong>, {escape(periode)} : "
+        f"<strong>{len(anomalies)}</strong> anomalie(s) à vérifier."
+    ]
+    intro += [
+        f"<strong>{jour:%d/%m/%Y}</strong> : aucune liste d'autorisation saisie, alors que "
+        f"<strong>{nombre}</strong> personne(s) ont des HS pointées."
+        for jour, nombre in sans_liste
+    ]
+    if len(anomalies) > HS_LIGNES_MAX:
+        intro.append(f"Seules les {HS_LIGNES_MAX} premières lignes sont affichées ici.")
+    intro.append("La liste complète est dans « Autorisations HS », onglet « Suivi ».")
+    return _envoyer_liste(
+        f"Contrôle des HS, {periode} — {factory.name}", "<br>".join(intro),
+        {"Date": "date", "Nom": "nom", "Matricule": "matricule", "Section": "section",
+         "Horaire autorisé": "horaire", "HS pointées": "pointees", "Situation": "situation"},
+        anomalies[:HS_LIGNES_MAX], recipients, cc, total=len(anomalies),
     )
 
 

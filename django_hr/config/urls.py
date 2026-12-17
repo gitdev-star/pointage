@@ -36,6 +36,7 @@ urlpatterns = [
     path("api/audit/", include("audit_log.urls")),
     path( "api/recruitment/", include("recruitment.urls")),
     path("api/presence-physique/", include("presence_physique.urls")),
+    path("api/heures-sup/", include("heures_sup.urls")),
     # Lu par l'application Transport (clé de service, lecture seule)
     path("api/transport/", include("transport_lecture.urls")),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
