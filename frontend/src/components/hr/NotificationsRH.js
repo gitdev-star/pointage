@@ -919,14 +919,14 @@ export default function NotificationsRH() {
         Gérez les destinataires des alertes automatiques (fin CDD, congé maternité).
       </Typography>
 
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 3 }}>
-        <Tab label="Destinataires alertes CDD & Maternité" />
-        <Tab label="Destinataires alertes Retards" />
-        <Tab label="Destinataires absences justifiées" />
-        <Tab label="Destinataires non-pointage 3 jours" />
-        <Tab label="Destinataires fiches de présence" />
-        <Tab label="Destinataires rapport mensuel HC" />
-        <Tab label="Destinataires plafond heures sup" />
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 3 }}>
+        <Tab label="CDD & Maternité" />
+        <Tab label="Retards" />
+        <Tab label="Absences justifiées" />
+        <Tab label="Non-pointage 3 jours" />
+        <Tab label="Fiches de présence" />
+        <Tab label="Rapport mensuel HC" />
+        <Tab label="Plafond heures sup" />
         <Tab label="Configuration alertes" />
       </Tabs>
 
