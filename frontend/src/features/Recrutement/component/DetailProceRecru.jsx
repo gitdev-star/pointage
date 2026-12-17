@@ -14,6 +14,8 @@ import EtapeEmbauche from "./Embauche";
 import EtapePreparationEmbaucheCadre from "./EtapePreparationEmbaucheCadre";
 import SuiviCandidatCadre from "./SuiviCandidatureCadre";
 import CompteRenduEntretienCadre from "./CompteRendu";
+import { useHRAuth } from "../../../contexts/HRAuthContext";
+import { BadgeConfidentiel, ModifierConfidentialite } from "./Confidentialite";
 
 import {
   AlertCircle,
@@ -419,6 +421,7 @@ function StepStatus({
 
 export default function DetailProcessusRecrutement() {
   const { id } = useParams();
+  const { hrProfile } = useHRAuth();
   const navigate = useNavigate();
 
   const [processus, setProcessus] = useState(null);
@@ -884,6 +887,7 @@ export default function DetailProcessusRecrutement() {
                   <span className="rounded-md bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-700">
                     {processus.typeContrat}
                   </span>
+                  <BadgeConfidentiel demande={processus.demande_detail} />
                 </div>
 
                 <p className="mt-1 text-sm text-slate-500">
@@ -919,6 +923,13 @@ export default function DetailProcessusRecrutement() {
                     >
                       <PauseCircle size={14} /> Mettre en pause
                     </button>
+                  )}
+
+                  {hrProfile?.is_director && processus.demande_detail && (
+                    <ModifierConfidentialite
+                      demande={processus.demande_detail}
+                      onChange={chargerProcessus}
+                    />
                   )}
                 </div>
 

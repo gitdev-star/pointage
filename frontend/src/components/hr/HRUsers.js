@@ -54,6 +54,7 @@ const MODULES = [
 // Single standalone permission (no read/write split)
 const STANDALONE_PERMS = [
   { field: "perm_hr_users_manage", label: "Gestion des utilisateurs RH" },
+  { field: "perm_recruitment_confidential", label: "Recrutements confidentiels" },
 ];
 
 const PERM_LABELS = { read: "Lecture", write: "Écriture", delete: "Suppression", validate: "Validation", approve: "Approbation", bank_write: "Modifier compte bancaire" };

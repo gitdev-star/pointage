@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 
 import recrutementApi from "../../../api/recrutementApi";
+import { BadgeConfidentiel } from "./Confidentialite";
 
 const NOMBRE_ETAPES = 4;
 const TAILLES_PAGE = [20, 50, 100];
@@ -335,6 +336,7 @@ function normaliserProcessus(processus) {
 
   return {
     id: processus.id,
+    confidentiel: demande.confidentiel,
 
     reference:
       processus.reference ||
@@ -1267,6 +1269,7 @@ useEffect(() => {
                         >
                           <td className={`whitespace-nowrap px-5 py-4 text-sm font-semibold text-blue-700 ${FOND_LIGNE} ${COLONNES_FIGEES.reference}`}>
                             {item.reference}
+                            {item.confidentiel && <div className="mt-1"><BadgeConfidentiel demande={item} /></div>}
                           </td>
 
                           <td className={`px-5 py-4 text-sm font-semibold text-slate-900 ${FOND_LIGNE} ${COLONNES_FIGEES.poste}`}>

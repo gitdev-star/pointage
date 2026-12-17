@@ -290,6 +290,7 @@ class DemandeRecrutementSerializer(
             "approuve_par_drh",
             "date_approbation_drh",
             "commentaire_drh",
+            "confidentiel",
 
             "date_creation",
             "date_modification",

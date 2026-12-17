@@ -20,6 +20,8 @@ import {
 } from "react-router-dom";
 
 import recrutementApi from "../../../api/recrutementApi";
+import { useHRAuth } from "../../../contexts/HRAuthContext";
+import { BadgeConfidentiel, ChoixConfidentialite, ModifierConfidentialite } from "./Confidentialite";
 
 
 function afficherValeur(valeur) {
@@ -131,7 +133,13 @@ export default function ValidationDemandeRecrutement() {
     "/approbation-drh"
   );
 
+  const { hrProfile } = useHRAuth();
+
   const [demande, setDemande] =
+    useState(null);
+
+  // Le DRH doit choisir : rien n'est coché d'avance
+  const [confidentiel, setConfidentiel] =
     useState(null);
 
   const [chargement, setChargement] =
@@ -207,7 +215,8 @@ export default function ValidationDemandeRecrutement() {
       const resultat = modeDRH
         ? await recrutementApi.approuverDemandeDRH(
             id,
-            commentaireValidation.trim()
+            commentaireValidation.trim(),
+            confidentiel
           )
         : await recrutementApi.validerDemande(
             id,
@@ -354,7 +363,8 @@ export default function ValidationDemandeRecrutement() {
               </h1>
 
               <p className="mt-1 text-sm text-slate-500">
-                {demande?.reference}
+                {demande?.reference}{" "}
+                <BadgeConfidentiel demande={demande} />
               </p>
             </div>
           </div>
@@ -647,6 +657,12 @@ export default function ValidationDemandeRecrutement() {
                 />
               </div>
             </div>
+
+            {hrProfile?.is_director && ["VALIDEE", "TERMINEE"].includes(demande?.statut) && (
+              <div className="mt-4">
+                <ModifierConfidentialite demande={demande} onChange={chargerDemande} />
+              </div>
+            )}
           </section>
         )}
 
@@ -684,6 +700,18 @@ export default function ValidationDemandeRecrutement() {
                 className="w-full resize-y rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               />
             </div>
+
+
+            {modeDRH && !afficherRefus && (
+              <div className="mt-5">
+                <p className="mb-1.5 text-sm font-medium text-slate-700">
+                  Confidentialité du recrutement
+                  <span className="ml-1 text-red-600">*</span>
+                </p>
+                <ChoixConfidentialite demandeId={id} value={confidentiel}
+                  onChange={setConfidentiel} disabled={traitement} />
+              </div>
+            )}
 
 
             {afficherRefus && (
@@ -766,7 +794,10 @@ export default function ValidationDemandeRecrutement() {
 
                   <button
                     type="button"
-                    disabled={traitement}
+                    disabled={
+                      traitement ||
+                      (modeDRH && confidentiel === null)
+                    }
                     onClick={validerDemande}
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >

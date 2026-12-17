@@ -16,6 +16,7 @@ from django.db import models
 
 from accounts.models import HRProfile
 
+from .permissions import voit_recrutements_confidentiels
 from .models import (
     CompteRenduEntretienCadre,
     Embauche,
@@ -278,6 +279,16 @@ def notifier_processus_recrutement_cree(
         emails_responsables_recrutement()
     )
 
+    # Confidentiel : pas de mail à un responsable qui n'y a pas accès
+    if processus.demande.confidentiel:
+        responsable = HRProfile.objects.filter(
+            is_recruitment_responsible=True,
+            is_active=True,
+        ).first()
+
+        if not voit_recrutements_confidentiels(responsable):
+            destinataires = []
+
     if not destinataires:
         logger.warning(
             (
@@ -313,7 +324,8 @@ def notifier_processus_recrutement_cree(
     )
 
     sujet = (
-        "[Recrutement] Nouveau processus disponible - "
+        f"[Recrutement{' confidentiel' if demande.confidentiel else ''}] "
+        "Nouveau processus disponible - "
         f"{demande.reference}"
     )
 

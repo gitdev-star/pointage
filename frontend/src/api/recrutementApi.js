@@ -833,7 +833,8 @@ async obtenirPostes(params = {}) {
   // Deuxième validation : DRH
   async approuverDemandeDRH(
     id,
-    commentaireDRH = ""
+    commentaireDRH,
+    confidentiel
   ) {
     const response =
       await hrClient.post(
@@ -841,8 +842,27 @@ async obtenirPostes(params = {}) {
         {
           commentaire_drh:
             commentaireDRH,
+          confidentiel,
         }
       );
+
+    return response.data;
+  },
+
+  // Personnes qui voient la demande si elle est confidentielle
+  async obtenirAccesConfidentiel(id) {
+    const response = await hrClient.get(
+      `${DEMANDES_URL}${id}/confidentialite/`
+    );
+
+    return response.data;
+  },
+
+  async modifierConfidentialite(id, confidentiel) {
+    const response = await hrClient.post(
+      `${DEMANDES_URL}${id}/confidentialite/`,
+      { confidentiel }
+    );
 
     return response.data;
   },

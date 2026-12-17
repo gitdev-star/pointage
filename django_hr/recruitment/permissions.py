@@ -354,6 +354,8 @@ def filtrer_perimetre_recrutement(request, queryset, prefixe=""):
     """
     Limite les recrutements au périmètre de l'utilisateur :
     les demandes qu'il a créées et celles de son département.
+    Un recrutement confidentiel échappe à ce périmètre : voir
+    condition_confidentialite.
     « prefixe » : chemin vers la demande (ex : "demande__").
     """
     from django.db.models import Q
@@ -366,8 +368,15 @@ def filtrer_perimetre_recrutement(request, queryset, prefixe=""):
     if not profil:
         return queryset.none()
 
+    confidentiel = Q(**{f"{prefixe}confidentiel": True})
+
+    if not voit_recrutements_confidentiels(profil):
+        confidentiel &= Q(**{f"{prefixe}demandeur": profil})
+
     if voit_tous_les_recrutements(profil):
-        return queryset
+        return queryset.filter(
+            Q(**{f"{prefixe}confidentiel": False}) | confidentiel
+        )
 
     condition = Q(**{f"{prefixe}demandeur": profil})
 
@@ -382,4 +391,127 @@ def filtrer_perimetre_recrutement(request, queryset, prefixe=""):
             f"{prefixe}departement__factory_id": departement.factory_id,
         })
 
-    return queryset.filter(condition).distinct()
+    return queryset.filter(
+        Q(**{f"{prefixe}confidentiel": False}) & condition | confidentiel
+    ).distinct()
+
+
+# ---- Recrutements confidentiels ----
+
+# Chemin de chaque objet vers sa demande
+CHEMINS_DEMANDE = {
+    "demande": "",
+    "processus": "demande__",
+    "candidat": "processus__demande__",
+    "retour_rh": "candidat__processus__demande__",
+    "embauche": "candidat__processus__demande__",
+}
+
+
+def voit_recrutements_confidentiels(profil):
+    """Directeur RH, ou droit « Recrutements confidentiels »."""
+    return bool(profil and profil.has_perm("recruitment_confidential"))
+
+
+def demandes_masquees(request):
+    """Demandes confidentielles que l'utilisateur ne doit pas voir."""
+    from .models import DemandeRecrutement
+
+    if is_service_request(request):
+        return DemandeRecrutement.objects.none()
+
+    profil = get_hr_profile(request)
+
+    if voit_recrutements_confidentiels(profil):
+        return DemandeRecrutement.objects.none()
+
+    demandes = DemandeRecrutement.objects.filter(confidentiel=True)
+
+    return demandes.exclude(demandeur=profil) if profil else demandes
+
+
+def filtrer_confidentiels(request, queryset, prefixe="", candidat=None):
+    """
+    Retire ce qui appartient à un recrutement confidentiel non autorisé.
+    « candidat » : champ contenant l'identifiant du candidat, quand ses
+    rédacteurs de compte rendu gardent l'accès.
+    """
+    from django.db.models import Q
+
+    chemin = prefixe or "pk__"
+    autorise = ~Q(**{f"{chemin}in": demandes_masquees(request)})
+    profil = get_hr_profile(request)
+
+    if candidat and profil:
+        autorise |= Q(**{
+            f"{candidat}__in": profil.candidats_compte_rendu.values("pk")
+        })
+
+    return queryset.filter(autorise)
+
+
+def filtrer_offres_confidentielles(request, queryset):
+    """Une offre est masquée dès qu'un recrutement masqué l'utilise."""
+    from .models import ProcessusRecrutement
+
+    return queryset.exclude(
+        pk__in=ProcessusRecrutement.objects.filter(
+            demande__in=demandes_masquees(request),
+            offre__isnull=False,
+        ).values("offre_id")
+    )
+
+
+def filtrer_journal_confidentiel(request, queryset):
+    """
+    Journal d'audit : retire les lignes des recrutements masqués, y compris
+    celles des candidats supprimés depuis (la ligne de suppression garde la
+    référence du recrutement).
+    """
+    from django.db.models import Q
+
+    from audit_log.models import AuditLog
+
+    from . import models
+
+    if is_service_request(request) or voit_recrutements_confidentiels(
+        get_hr_profile(request)
+    ):
+        return queryset
+
+    masquees = demandes_masquees(request)
+    references = list(masquees.values_list("reference", flat=True))
+    lignes = Q()
+    chemins = {
+        models.DemandeRecrutement: "pk",
+        models.ProcessusRecrutement: "demande",
+        models.PublicationOffre: "processus__demande",
+        models.FicheTransparence: "processus__demande",
+        models.Candidat: "processus__demande",
+        models.CompteRenduEntretienCadre: "candidat__processus__demande",
+        models.TachePreparationEmbauche: "candidat__processus__demande",
+        models.Embauche: "candidat__processus__demande",
+        models.DesistementEmbauche: "embauche__candidat__processus__demande",
+        models.OffreRecrutement: "processus_recrutement__demande",
+    }
+
+    for modele, chemin in chemins.items():
+        identifiants = modele.objects.filter(
+            **{f"{chemin}__in": masquees}
+        ).values_list("pk", flat=True)
+        lignes |= Q(
+            model_name=modele._meta.model_name,
+            object_id__in=[str(pk) for pk in identifiants],
+        )
+
+    supprimes = AuditLog.objects.filter(
+        Q(changes__recrutement__old__in=references)
+        | Q(changes__confidentiel__old=True),
+        app_label="recruitment",
+        action__in=["DELETE", "CR_DELETE"],
+    )
+
+    for nom, identifiant in supprimes.values_list("model_name", "object_id"):
+        lignes |= Q(model_name=nom, object_id=identifiant)
+
+    return queryset.exclude(Q(app_label="recruitment") & lignes)

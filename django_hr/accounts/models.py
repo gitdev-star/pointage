@@ -88,6 +88,9 @@ class HRProfile(models.Model):
     perm_recruitment_requests_write = models.BooleanField(
         default=False
     )
+    perm_recruitment_confidential = models.BooleanField(
+        default=False
+    )
 
     class Meta:
     	ordering = ["username"]

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import recrutementApi from "../../../api/recrutementApi";
+import { BadgeConfidentiel } from "./Confidentialite";
 
 
 const STATUS_CONFIG = {
@@ -396,7 +397,8 @@ export default function HistoriqueMesDemandes() {
                       </p>
 
                       <p className="mt-1 text-sm font-semibold text-blue-700">
-                        {demande.reference}
+                        {demande.reference}{" "}
+                        <BadgeConfidentiel demande={demande} />
                       </p>
                     </div>
 

@@ -98,6 +98,9 @@ from .permissions import (
     PermissionDirecteurRecrutement,
     PermissionDRHRecrutement,
     PermissionProprietaireDemande,
+    CHEMINS_DEMANDE,
+    filtrer_confidentiels,
+    filtrer_offres_confidentielles,
     filtrer_perimetre_recrutement,
 )
 
@@ -672,6 +675,52 @@ def noms_profils(profils):
     return noms
 
 
+def lire_confidentiel(request):
+    """Choix obligatoire du DRH : true ou false, jamais deviné."""
+    valeur = request.data.get("confidentiel")
+
+    if not isinstance(valeur, bool):
+        raise ValidationError({
+            "confidentiel": ["Choisissez « Normal » ou « Confidentiel »."]
+        })
+
+    return valeur
+
+
+def acces_confidentiel(demande):
+    """
+    Personnes ayant accès à la demande si elle est confidentielle, et
+    responsable du recrutement s'il n'en fait pas partie.
+    """
+    from accounts.models import HRProfile
+
+    actifs = list(HRProfile.objects.filter(is_active=True))
+    noms = noms_profils(actifs)
+    acces = []
+    responsable_sans_acces = None
+
+    for profil in actifs:
+        if profil.is_director:
+            motif = "Directeur RH"
+        elif profil.pk == demande.demandeur_id:
+            motif = "Demandeur"
+        elif profil.perm_recruitment_confidential:
+            motif = "Droit « Recrutements confidentiels »"
+        else:
+            if profil.is_recruitment_responsible:
+                responsable_sans_acces = noms[profil.pk]
+            continue
+
+        acces.append({"id": profil.pk, "nom": noms[profil.pk], "motif": motif})
+
+    acces.sort(key=lambda a: (a["nom"] or "").lower())
+
+    return {
+        "acces": acces,
+        "responsable_sans_acces": responsable_sans_acces,
+    }
+
+
 def lire_redacteurs_compte_rendu(valeur, obligatoire=True):
     """
     Rédacteurs du compte rendu choisis à la planification :
@@ -841,8 +890,66 @@ def instantane_audit(instance):
     }
 
 
+class RecrutementsConfidentiels:
+    """
+    Masque les objets des recrutements confidentiels, en lecture comme en
+    écriture : un identifiant masqué est traité comme inexistant.
+    """
+
+    # Chemin de l'objet vers sa demande, ex. « processus__demande__ »
+    chemin_demande = None
+    # Champ contenant l'identifiant du candidat, quand ses rédacteurs
+    # de compte rendu gardent l'accès
+    champ_candidat = None
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+
+        if self.chemin_demande is None:
+            return queryset
+
+        return filtrer_confidentiels(
+            self.request, queryset, self.chemin_demande, self.champ_candidat,
+        )
+
+    def get_serializer(self, *args, **kwargs):
+        serializer = super().get_serializer(*args, **kwargs)
+        champs = getattr(serializer, "fields", {}) if "data" in kwargs else {}
+
+        for nom, champ in champs.items():
+            if getattr(champ, "queryset", None) is None:
+                continue
+
+            if nom in CHEMINS_DEMANDE:
+                champ.queryset = filtrer_confidentiels(
+                    self.request,
+                    champ.queryset,
+                    CHEMINS_DEMANDE[nom],
+                    "pk" if nom == "candidat" and self.champ_candidat else None,
+                )
+            elif nom == "offre_id":
+                champ.queryset = filtrer_offres_confidentielles(self.request, champ.queryset)
+
+        return serializer
+
+    def reference_journal(self, instance):
+        """Référence du recrutement, gardée dans la ligne de suppression."""
+        if self.chemin_demande is None:
+            return {}
+
+        demande = instance
+        for attribut in filter(None, self.chemin_demande.split("__")):
+            demande = getattr(demande, attribut)
+
+        return {
+            "recrutement": {"old": demande.reference, "new": None},
+            **({"confidentiel": {"old": True, "new": None}} if demande.confidentiel else {}),
+        }
+
+
 class ViewSetRecrutementBase(
-    viewsets.ModelViewSet
+    RecrutementsConfidentiels,
+    viewsets.ModelViewSet,
 ):
     """
     Classe commune aux ViewSets du recrutement.
@@ -884,6 +991,7 @@ class ViewSetRecrutementBase(
             self.request,
             instance,
             "DELETE",
+            self.reference_journal(instance),
         )
 
         instance.delete()
@@ -892,6 +1000,8 @@ class ViewSetRecrutementBase(
 class DemandeRecrutementViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = ""
+
     queryset = (
         DemandeRecrutement.objects
         .select_related(
@@ -1049,7 +1159,7 @@ class DemandeRecrutementViewSet(
         ]
 
         demandes = (
-            DemandeRecrutement.objects
+            filtrer_confidentiels(request, DemandeRecrutement.objects.all())
             .filter(
                 date_creation__gte=debut,
                 date_creation__lt=fin,
@@ -1058,7 +1168,9 @@ class DemandeRecrutementViewSet(
         )
 
         embauches = (
-            Embauche.objects
+            filtrer_confidentiels(
+                request, Embauche.objects.all(), "candidat__processus__demande__",
+            )
             .filter(
                 date_confirmation__gte=debut,
                 date_confirmation__lt=fin,
@@ -1416,6 +1528,7 @@ class DemandeRecrutementViewSet(
         if self.action in [
             "approuver_drh",
             "refuser_drh",
+            "confidentialite",
         ]:
             return [
                 PermissionDRHRecrutement()
@@ -1778,6 +1891,8 @@ class DemandeRecrutementViewSet(
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        confidentiel = lire_confidentiel(request)
+
         demande.statut = (
             DemandeRecrutement.Statut.VALIDEE
         )
@@ -1786,6 +1901,7 @@ class DemandeRecrutementViewSet(
         demande.commentaire_drh = str(
             request.data.get("commentaire_drh", "")
         ).strip()
+        demande.confidentiel = confidentiel
 
         demande.save(
             update_fields=[
@@ -1793,6 +1909,7 @@ class DemandeRecrutementViewSet(
                 "approuve_par_drh",
                 "date_approbation_drh",
                 "commentaire_drh",
+                "confidentiel",
                 "date_modification",
             ]
         )
@@ -1806,6 +1923,7 @@ class DemandeRecrutementViewSet(
             request,
             demande,
             "APPROVE_DRH",
+            {"confidentiel": {"old": None, "new": confidentiel}},
         )
 
         transaction.on_commit(
@@ -1851,6 +1969,46 @@ class DemandeRecrutementViewSet(
             },
             status=status.HTTP_200_OK,
         )
+
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        url_path="confidentialite",
+    )
+    @transaction.atomic
+    def confidentialite(self, request, pk=None):
+        """
+        GET : personnes qui ont accès au recrutement s'il est confidentiel.
+        POST {"confidentiel": true} : le DRH change son choix après coup.
+        """
+        demande = self.get_object()
+
+        if request.method == "POST":
+            confidentiel = lire_confidentiel(request)
+
+            if demande.statut not in [
+                DemandeRecrutement.Statut.VALIDEE,
+                DemandeRecrutement.Statut.TERMINEE,
+            ]:
+                return Response(
+                    {"detail": "Ce choix se fait au moment de l’approbation du DRH."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if confidentiel != demande.confidentiel:
+                demande.confidentiel = confidentiel
+                demande.save(update_fields=["confidentiel", "date_modification"])
+                log_action(
+                    request,
+                    demande,
+                    "UPDATE",
+                    {"confidentiel": {"old": not confidentiel, "new": confidentiel}},
+                )
+
+        return Response({
+            "confidentiel": demande.confidentiel,
+            **acces_confidentiel(demande),
+        })
 
     @action(
         detail=True,
@@ -1955,6 +2113,8 @@ class DemandeRecrutementViewSet(
 class ProcessusRecrutementViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "demande__"
+
     queryset = (
         ProcessusRecrutement.objects
         .select_related(
@@ -2903,7 +3063,10 @@ class OffreRecrutementViewSet(
     ]
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = filtrer_offres_confidentielles(
+            self.request,
+            super().get_queryset(),
+        )
 
         inclure_inactives = (
             self.request.query_params.get(
@@ -2925,6 +3088,8 @@ class OffreRecrutementViewSet(
 class PublicationOffreViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "processus__demande__"
+
     queryset = (
         PublicationOffre.objects
         .select_related(
@@ -2983,6 +3148,8 @@ class PublicationOffreViewSet(
 class FicheTransparenceViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "processus__demande__"
+
     queryset = (
         FicheTransparence.objects
         .select_related(
@@ -3035,6 +3202,8 @@ class FicheTransparenceViewSet(
 class CandidatViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "processus__demande__"
+
     queryset = (
         Candidat.objects
         .select_related(
@@ -3851,6 +4020,9 @@ class CandidatViewSet(
 class CompteRenduEntretienCadreViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "candidat__processus__demande__"
+    champ_candidat = "candidat"
+
     queryset = (
         CompteRenduEntretienCadre.objects
         .select_related(
@@ -4100,6 +4272,7 @@ class CompteRenduEntretienCadreViewSet(
             self.request,
             instance,
             "CR_DELETE",
+            self.reference_journal(instance),
         )
 
         instance.delete()
@@ -4540,7 +4713,12 @@ class MesComptesRendusViewSet(viewsets.ViewSet):
         personnes ayant l'accès Recrutement.
         """
         if acces_recrutement_complet(request, self):
-            candidats = Candidat.objects.all()
+            candidats = filtrer_confidentiels(
+                request,
+                Candidat.objects.all(),
+                "processus__demande__",
+                candidat="pk",
+            )
         else:
             candidats = self.get_candidats()
 
@@ -4564,8 +4742,11 @@ class MesComptesRendusViewSet(viewsets.ViewSet):
         )
 
 class TachePreparationEmbaucheViewSet(
-    viewsets.ModelViewSet
+    RecrutementsConfidentiels,
+    viewsets.ModelViewSet,
 ):
+    chemin_demande = "candidat__processus__demande__"
+
     serializer_class = (
         TachePreparationEmbaucheSerializer
     )
@@ -4739,7 +4920,9 @@ class TachePreparationEmbaucheViewSet(
             status=code_reponse,
         )
     
-class RetourRHCandidatViewSet(ModelViewSet):
+class RetourRHCandidatViewSet(RecrutementsConfidentiels, ModelViewSet):
+    chemin_demande = "candidat__processus__demande__"
+
     queryset = (
         RetourRHCandidat.objects
         .select_related(
@@ -4768,6 +4951,8 @@ class RetourRHCandidatViewSet(ModelViewSet):
 class DocumentCandidatViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "retour_rh__candidat__processus__demande__"
+
     queryset = (
         DocumentCandidat.objects
         .select_related(
@@ -4801,7 +4986,9 @@ class DocumentCandidatViewSet(
     ]
 
 
-class EmbaucheViewSet(ModelViewSet):
+class EmbaucheViewSet(RecrutementsConfidentiels, ModelViewSet):
+    chemin_demande = "candidat__processus__demande__"
+
     serializer_class = EmbaucheSerializer
 
     queryset = (
@@ -5111,6 +5298,8 @@ class EmbaucheViewSet(ModelViewSet):
 class DesistementEmbaucheViewSet(
     ViewSetRecrutementBase
 ):
+    chemin_demande = "embauche__candidat__processus__demande__"
+
 
     serializer_class = (
         DesistementEmbaucheSerializer

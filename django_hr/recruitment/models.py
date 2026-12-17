@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
+from django.utils.deconstruct import deconstructible
 import os
 import uuid
 
@@ -309,6 +310,15 @@ class DemandeRecrutement(models.Model):
     commentaire_drh = models.TextField(
         blank=True,
         default="",
+    )
+
+    # Choisi par le DRH à l'approbation, modifiable ensuite par lui seul.
+    confidentiel = models.BooleanField(
+        default=False,
+        help_text=(
+            "Visible seulement par le DRH, le demandeur et les profils "
+            "ayant le droit « Recrutements confidentiels »."
+        ),
     )
 
     date_creation = models.DateTimeField(
@@ -749,6 +759,21 @@ class ProcessusRecrutement(models.Model):
         )
 
 
+@deconstructible
+class DossierAleatoire:
+    """Le fichier garde son nom, dans un dossier au nom aléatoire : son adresse
+    /media/ ne se devine pas, elle est donnée seulement par l'API."""
+
+    def __init__(self, dossier):
+        self.dossier = dossier
+
+    def __call__(self, instance, filename):
+        return f"{self.dossier}/{uuid.uuid4().hex}/{filename}"
+
+    def __eq__(self, autre):
+        return isinstance(autre, DossierAleatoire) and autre.dossier == self.dossier
+
+
 def chemin_fichier_offre(instance, filename):
     extension = os.path.splitext(filename)[1]
 
@@ -894,7 +919,7 @@ class PublicationOffre(models.Model):
     )
 
     preuve = models.FileField(
-        upload_to="recruitment/publications/",
+        upload_to=DossierAleatoire("recruitment/publications"),
         null=True,
         blank=True,
     )
@@ -1006,9 +1031,7 @@ class FicheTransparence(models.Model):
     )
 
     fichier = models.FileField(
-        upload_to=(
-            "recruitment/transparence/"
-        ),
+        upload_to=DossierAleatoire("recruitment/transparence"),
     )
 
     observations = models.TextField(
@@ -1193,9 +1216,7 @@ class Candidat(models.Model):
     # Ancien téléversement de la fiche, conservé
     # pour l'historique.
     fiche_test = models.FileField(
-        upload_to=(
-            "recrutement/fiches-test/"
-        ),
+        upload_to=DossierAleatoire("recrutement/fiches-test"),
         null=True,
         blank=True,
     )
@@ -2761,9 +2782,7 @@ class DocumentCandidat(models.Model):
     recu = models.BooleanField(default=False)
 
     fichier = models.FileField(
-        upload_to=(
-            "recrutement/documents-candidats/"
-        ),
+        upload_to=DossierAleatoire("recrutement/documents-candidats"),
         null=True,
         blank=True,
     )

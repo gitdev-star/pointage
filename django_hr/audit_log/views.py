@@ -38,6 +38,8 @@ from rest_framework import (
     viewsets,
 )
 
+from recruitment.permissions import filtrer_journal_confidentiel
+
 from .models import AuditLog
 from .serializers import (
     AuditLogSerializer,
@@ -126,4 +128,4 @@ class AuditLogViewSet(
                 timestamp__lte=date_to
             )
 
-        return queryset
+        return filtrer_journal_confidentiel(self.request, queryset)

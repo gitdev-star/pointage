@@ -61,6 +61,9 @@ const MODULES = [
       },
     ],
   },
+  { key: "recruitment_confidential", label: "Recrutements confidentiels", perms: [
+    { key: "recruitment_confidential", label: "Accéder" },
+  ]},
   { key: "contracts", label: "Contrats & Documents", perms: [
     { key: "contracts_read",   label: "Voir" },
     { key: "contracts_write",  label: "Modifier" },
